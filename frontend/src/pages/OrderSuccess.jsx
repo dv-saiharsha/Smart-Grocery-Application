@@ -25,50 +25,79 @@ const OrderSuccess = () => {
   const [estimatedSteps, setEstimatedSteps] = useState([])
   
   useEffect(() => {
-    // Load order from localStorage
-    const orders = JSON.parse(localStorage.getItem('orders') || '[]')
-    const foundOrder = orders.find(o => o.id === orderId)
-    
-    if (foundOrder) {
-      // Convert date strings back to Date objects
-      foundOrder.estimatedDelivery = new Date(foundOrder.estimatedDelivery)
-      foundOrder.createdAt = new Date(foundOrder.createdAt)
-      setOrder(foundOrder)
+    const loadOrder = async () => {
+      console.log('📦 Loading order details for:', orderId)
       
-      // Generate delivery timeline based on delivery option
-      const now = new Date()
-      const steps = []
-      
-      if (foundOrder.deliveryOption === 'express') {
-        steps.push(
-          { status: 'Order Confirmed', time: new Date(now.getTime()), completed: true },
-          { status: 'Preparing Order', time: new Date(now.getTime() + 10 * 60000), completed: false },
-          { status: 'Out for Delivery', time: new Date(now.getTime() + 20 * 60000), completed: false },
-          { status: 'Delivered', time: foundOrder.estimatedDelivery, completed: false }
-        )
-      } else if (foundOrder.deliveryOption === 'standard') {
-        steps.push(
-          { status: 'Order Confirmed', time: new Date(now.getTime()), completed: true },
-          { status: 'Processing', time: new Date(now.getTime() + 30 * 60000), completed: false },
-          { status: 'Packed', time: new Date(now.getTime() + 2 * 3600000), completed: false },
-          { status: 'Out for Delivery', time: new Date(now.getTime() + 3 * 3600000), completed: false },
-          { status: 'Delivered', time: foundOrder.estimatedDelivery, completed: false }
-        )
-      } else {
-        steps.push(
-          { status: 'Order Confirmed', time: new Date(now.getTime()), completed: true },
-          { status: 'Scheduled', time: new Date(now.getTime() + 3600000), completed: false },
-          { status: 'Preparing', time: new Date(foundOrder.estimatedDelivery.getTime() - 3600000), completed: false },
-          { status: 'Out for Delivery', time: new Date(foundOrder.estimatedDelivery.getTime() - 1800000), completed: false },
-          { status: 'Delivered', time: foundOrder.estimatedDelivery, completed: false }
-        )
+      try {
+        const { orderService } = await import('../services/orderService')
+        const orders = await orderService.getUserOrders()
+        
+        console.log('📦 Searching for order:', orderId, 'in', orders.length, 'orders')
+        
+        const foundOrder = orders.find(o => o.order_number === orderId)
+        
+        if (foundOrder) {
+          console.log('✅ Order found:', foundOrder)
+          
+          // Process order data
+          const processedOrder = {
+            id: foundOrder.order_number,
+            orderId: foundOrder.order_number,
+            total: parseFloat(foundOrder.total_amount || 0),
+            subtotal: parseFloat(foundOrder.subtotal || 0),
+            tax: parseFloat(foundOrder.tax_amount || 0),
+            deliveryFee: parseFloat(foundOrder.delivery_fee || 0),
+            paymentMethod: foundOrder.payment_method || 'card',
+            status: foundOrder.status,
+            createdAt: new Date(foundOrder.created_at),
+            estimatedDelivery: foundOrder.estimated_delivery_date 
+              ? new Date(foundOrder.estimated_delivery_date)
+              : new Date(new Date(foundOrder.created_at).getTime() + 4 * 60 * 60 * 1000),
+            shippingInfo: {
+              firstName: foundOrder.shipping_address?.firstName || '',
+              lastName: foundOrder.shipping_address?.lastName || '',
+              address: foundOrder.shipping_address?.address || '',
+              city: foundOrder.shipping_address?.city || '',
+              state: foundOrder.shipping_address?.state || '',
+              zipCode: foundOrder.shipping_address?.zipCode || '',
+              phone: foundOrder.shipping_address?.phone || '',
+              email: foundOrder.shipping_address?.email || ''
+            },
+            items: foundOrder.order_items?.map(item => ({
+              id: item.product_id,
+              name: item.product_name,
+              image: item.product_image,
+              quantity: parseInt(item.quantity || 0),
+              price: parseFloat(item.unit_price || 0)
+            })) || [],
+            deliveryOption: 'standard' // Default since we don't track this separately
+          }
+          
+          setOrder(processedOrder)
+          
+          // Generate delivery timeline
+          const now = new Date()
+          const steps = [
+            { status: 'Order Confirmed', time: new Date(processedOrder.createdAt), completed: true },
+            { status: 'Processing', time: new Date(now.getTime() + 30 * 60000), completed: false },
+            { status: 'Packed', time: new Date(now.getTime() + 2 * 3600000), completed: false },
+            { status: 'Out for Delivery', time: new Date(now.getTime() + 3 * 3600000), completed: false },
+            { status: 'Delivered', time: processedOrder.estimatedDelivery, completed: false }
+          ]
+          
+          setEstimatedSteps(steps)
+        } else {
+          console.error('❌ Order not found:', orderId)
+          // Wait a bit and redirect
+          setTimeout(() => navigate('/orders'), 2000)
+        }
+      } catch (error) {
+        console.error('❌ Error loading order:', error)
+        setTimeout(() => navigate('/orders'), 2000)
       }
-      
-      setEstimatedSteps(steps)
-    } else {
-      // Redirect if order not found
-      navigate('/orders')
     }
+    
+    loadOrder()
   }, [orderId, navigate])
   
   if (!order) {
@@ -260,10 +289,10 @@ const OrderSuccess = () => {
                   
                   <div className="text-right">
                     <p className="font-semibold text-black">
-                      ${(item.price * item.quantity).toFixed(2)}
+                      ₹{(item.price * item.quantity).toFixed(2)}
                     </p>
                     <p className="text-xs text-gray-500">
-                      ${item.price} each
+                      ₹{item.price.toFixed(2)} each
                     </p>
                   </div>
                 </div>
@@ -276,23 +305,23 @@ const OrderSuccess = () => {
             <div className="space-y-3 max-w-xs ml-auto">
               <div className="flex justify-between text-sm">
                 <span className="text-gray-600">Subtotal</span>
-                <span className="text-black">${order.subtotal.toFixed(2)}</span>
+                <span className="text-black">₹{order.subtotal.toFixed(2)}</span>
               </div>
               
               <div className="flex justify-between text-sm">
                 <span className="text-gray-600">Delivery Fee</span>
-                <span className="text-black">${order.deliveryFee.toFixed(2)}</span>
+                <span className="text-black">₹{order.deliveryFee.toFixed(2)}</span>
               </div>
               
               <div className="flex justify-between text-sm">
                 <span className="text-gray-600">Tax</span>
-                <span className="text-black">${order.tax.toFixed(2)}</span>
+                <span className="text-black">₹{order.tax.toFixed(2)}</span>
               </div>
               
               <div className="border-t pt-3">
                 <div className="flex justify-between">
                   <span className="font-bold text-black">Total</span>
-                  <span className="font-bold text-black">${order.total.toFixed(2)}</span>
+                  <span className="font-bold text-black">₹{order.total.toFixed(2)}</span>
                 </div>
               </div>
             </div>

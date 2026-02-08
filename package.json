@@ -4,9 +4,10 @@
   "description": "Cloud-powered grocery management application",
   "scripts": {
     "dev": "cd frontend && npm run dev",
+    "dev:all": "concurrently -n backend,frontend -c green,blue \"cd backend && python -m uvicorn app.main:app --reload --reload-dir app\" \"cd frontend && npm run dev\"",
     "build": "cd frontend && npm run build",
     "preview": "cd frontend && npm run preview",
-    "backend:dev": "cd backend && uvicorn app.main:app --reload",
+    "backend:dev": "cd backend && python -m uvicorn app.main:app --reload --reload-dir app",
     "backend:test": "cd backend && pytest",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down",

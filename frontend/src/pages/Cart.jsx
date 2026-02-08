@@ -26,8 +26,8 @@ const Cart = () => {
   const [promoCode, setPromoCode] = useState('')
   const [promoApplied, setPromoApplied] = useState(false)
 
-  const deliveryFee = 2.99
-  const discount = promoApplied ? 5.00 : 0
+  const deliveryFee = 50
+  const discount = promoApplied ? 100 : 0
   const finalTotal = total + deliveryFee - discount
 
   const handleQuantityChange = (itemId, newQuantity) => {
@@ -115,7 +115,7 @@ const Cart = () => {
                         {item.name}
                       </h3>
                       <p className="text-gray-600 text-sm">
-                        ${item.price.toFixed(2)} each
+                        ₹{item.price.toFixed(2)} each
                       </p>
                     </div>
 
@@ -148,7 +148,7 @@ const Cart = () => {
 
                     {/* Item Total */}
                     <div className="text-lg font-bold text-gray-900 w-24 text-right">
-                      ${(item.price * item.quantity).toFixed(2)}
+                      ₹{(item.price * item.quantity).toFixed(2)}
                     </div>
 
                     {/* Remove Button */}
@@ -222,25 +222,25 @@ const Cart = () => {
               <div className="space-y-3 mb-6">
                 <div className="flex justify-between text-gray-600">
                   <span>Subtotal</span>
-                  <span>${total.toFixed(2)}</span>
+                  <span>₹{total.toFixed(2)}</span>
                 </div>
                 
                 <div className="flex justify-between text-gray-600">
                   <span>Delivery Fee</span>
-                  <span>${deliveryFee.toFixed(2)}</span>
+                  <span>₹{deliveryFee.toFixed(2)}</span>
                 </div>
                 
                 {discount > 0 && (
                   <div className="flex justify-between text-green-600">
                     <span>Discount</span>
-                    <span>-${discount.toFixed(2)}</span>
+                    <span>-₹{discount.toFixed(2)}</span>
                   </div>
                 )}
                 
                 <div className="border-t border-gray-200 pt-3">
                   <div className="flex justify-between text-xl font-bold text-gray-900">
                     <span>Total</span>
-                    <span className="text-primary">${finalTotal.toFixed(2)}</span>
+                    <span className="text-primary">₹{finalTotal.toFixed(2)}</span>
                   </div>
                 </div>
               </div>

@@ -33,6 +33,7 @@ const Orders = () => {
   const [statusFilter, setStatusFilter] = useState('all')
   const [dateFilter, setDateFilter] = useState('all')
   const [showFilters, setShowFilters] = useState(false)
+  const [loading, setLoading] = useState(true)
   
   useEffect(() => {
     if (!isAuthenticated) {
@@ -40,25 +41,103 @@ const Orders = () => {
       return
     }
     
+    // Load orders whenever the page is visited
     loadOrders()
   }, [isAuthenticated, navigate])
+  
+  // Auto-refresh orders every 30 seconds if on the page
+  useEffect(() => {
+    if (!isAuthenticated) return
+    
+    const interval = setInterval(() => {
+      console.log('🔄 Auto-refreshing orders...')
+      loadOrders()
+    }, 30000) // 30 seconds
+    
+    return () => clearInterval(interval)
+  }, [isAuthenticated])
   
   useEffect(() => {
     applyFilters()
   }, [orders, searchTerm, statusFilter, dateFilter])
   
-  const loadOrders = () => {
-    const storedOrders = JSON.parse(localStorage.getItem('orders') || '[]')
-    // Convert date strings back to Date objects and sort by creation date (newest first)
-    const processedOrders = storedOrders.map(order => ({
-      ...order,
-      createdAt: new Date(order.createdAt),
-      estimatedDelivery: new Date(order.estimatedDelivery)
-    }))
-    const sortedOrders = processedOrders.sort((a, b) => 
-      b.createdAt.getTime() - a.createdAt.getTime()
-    )
-    setOrders(sortedOrders)
+  const loadOrders = async () => {
+    try {
+      setLoading(true)
+      console.log('📦 Loading orders from Supabase...')
+      
+      const { orderService } = await import('../services/orderService')
+      const ordersData = await orderService.getUserOrders()
+      
+      console.log('📦 Orders loaded from DB:', ordersData?.length || 0, 'orders')
+      
+      if (!ordersData || ordersData.length === 0) {
+        console.log('📦 No orders found for user')
+        setOrders([])
+        setLoading(false)
+        return
+      }
+      
+      // Process and sort orders
+      const processedOrders = ordersData.map(order => {
+        console.log('Processing order:', order.order_number, {
+          status: order.status,
+          total: order.total_amount,
+          items: order.order_items?.length || 0
+        })
+        
+        return {
+          ...order,
+          id: order.order_number,
+          total: parseFloat(order.total_amount || 0),
+          subtotal: parseFloat(order.subtotal || 0),
+          tax: parseFloat(order.tax_amount || 0),
+          deliveryFee: parseFloat(order.delivery_fee || 0),
+          discount: parseFloat(order.discount_amount || 0),
+          paymentMethod: order.payment_method || 'card',
+          paymentStatus: order.payment_status || 'pending',
+          createdAt: new Date(order.created_at),
+          estimatedDelivery: order.estimated_delivery_date 
+            ? new Date(order.estimated_delivery_date) 
+            : new Date(new Date(order.created_at).getTime() + 4 * 60 * 60 * 1000), // Add 4 hours
+          shippingInfo: {
+            firstName: order.shipping_address?.firstName || '',
+            lastName: order.shipping_address?.lastName || '',
+            address: order.shipping_address?.address || '',
+            city: order.shipping_address?.city || '',
+            state: order.shipping_address?.state || '',
+            zipCode: order.shipping_address?.zipCode || '',
+            phone: order.shipping_address?.phone || '',
+            email: order.shipping_address?.email || ''
+          },
+          items: order.order_items?.map(item => ({
+            id: item.id || item.product_id,
+            product_id: item.product_id,
+            name: item.product_name,
+            image: item.product_image,
+            quantity: parseInt(item.quantity || 0),
+            price: parseFloat(item.unit_price || 0),
+            totalPrice: parseFloat(item.total_price || 0)
+          })) || []
+        }
+      })
+      
+      const sortedOrders = processedOrders.sort((a, b) => 
+        b.createdAt.getTime() - a.createdAt.getTime()
+      )
+      
+      console.log('✅ Processed orders:', sortedOrders.length)
+      sortedOrders.forEach(order => {
+        console.log(`  - ${order.id}: ₹${order.total.toFixed(2)}, ${order.items.length} items, ${order.status}`)
+      })
+      
+      setOrders(sortedOrders)
+    } catch (error) {
+      console.error('❌ Error loading orders:', error)
+      setOrders([])
+    } finally {
+      setLoading(false)
+    }
   }
   
   const applyFilters = () => {
@@ -259,8 +338,14 @@ const Orders = () => {
           </div>
         </div>
 
-        {/* Orders List */}
-        {filteredOrders.length === 0 ? (
+        {/* Loading State */}
+        {loading ? (
+          <div className="bg-white rounded-lg border border-gray-200 p-12 text-center">
+            <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-black mx-auto mb-4"></div>
+            <h3 className="text-xl font-semibold text-black mb-2">Loading your orders...</h3>
+            <p className="text-gray-600">Please wait while we fetch your order history.</p>
+          </div>
+        ) : filteredOrders.length === 0 ? (
           <div className="bg-white rounded-lg border border-gray-200 p-8 text-center">
             <Package className="h-16 w-16 text-gray-400 mx-auto mb-4" />
             <h3 className="text-xl font-semibold text-black mb-2">No orders found</h3>
@@ -300,7 +385,7 @@ const Orders = () => {
                         {order.items.length} {order.items.length === 1 ? 'item' : 'items'}
                       </span>
                       <span className="font-semibold text-black">
-                        ${order.total.toFixed(2)}
+                        ₹{order.total.toFixed(2)}
                       </span>
                     </div>
                   </div>
@@ -376,15 +461,19 @@ const Orders = () => {
                   
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                     {order.items.slice(0, 4).map((item, index) => (
-                      <div key={item.id} className="flex items-center gap-2 p-2 bg-gray-50 rounded-smooth">
+                      <div key={`${order.id}-${item.id}-${index}`} className="flex items-center gap-2 p-2 bg-gray-50 rounded-smooth">
                         <img 
                           src={item.image} 
                           alt={item.name} 
                           className="w-8 h-8 object-cover rounded-smooth"
+                          onError={(e) => {
+                            e.target.onerror = null;
+                            e.target.src = 'https://via.placeholder.com/100?text=Product';
+                          }}
                         />
                         <div className="flex-1 min-w-0">
                           <p className="text-xs font-medium text-black truncate">{item.name}</p>
-                          <p className="text-xs text-gray-500">Qty: {item.quantity}</p>
+                          <p className="text-xs text-gray-500">Qty: {item.quantity} • ₹{item.price.toFixed(2)}</p>
                         </div>
                       </div>
                     ))}
@@ -398,7 +487,10 @@ const Orders = () => {
                     <div>
                       <span className="font-medium text-black">Delivery to:</span>
                       <span className="text-gray-600 ml-1">
-                        {order.shippingInfo.address}, {order.shippingInfo.city}, {order.shippingInfo.state}
+                        {order.shippingInfo.firstName && order.shippingInfo.lastName && (
+                          <>{order.shippingInfo.firstName} {order.shippingInfo.lastName}, </>
+                        )}
+                        {order.shippingInfo.address}{order.shippingInfo.city && `, ${order.shippingInfo.city}`}{order.shippingInfo.state && `, ${order.shippingInfo.state}`}{order.shippingInfo.zipCode && ` ${order.shippingInfo.zipCode}`}
                       </span>
                     </div>
                   </div>

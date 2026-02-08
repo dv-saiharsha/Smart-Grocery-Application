@@ -81,21 +81,21 @@ const Checkout = () => {
       id: 'express',
       name: 'Express Delivery',
       description: '30 minutes - 1 hour',
-      price: 4.99,
+      price: 99,
       icon: <Clock className="h-5 w-5" />
     },
     {
       id: 'standard',
       name: 'Standard Delivery',
       description: '2-4 hours',
-      price: 2.99,
+      price: 49,
       icon: <Truck className="h-5 w-5" />
     },
     {
       id: 'scheduled',
       name: 'Scheduled Delivery',
       description: 'Choose your time slot',
-      price: 1.99,
+      price: 29,
       icon: <Calendar className="h-5 w-5" />
     }
   ]
@@ -178,41 +178,100 @@ const Checkout = () => {
     setIsLoading(true)
     
     try {
-      // Simulate order processing
-      await new Promise(resolve => setTimeout(resolve, 2000))
+      console.log('Starting order placement...')
+      console.log('User authenticated:', isAuthenticated)
+      console.log('Cart items:', items.length)
       
-      // Create order object
-      const estimatedDeliveryTime = deliveryOption === 'express' ? 3600000 : deliveryOption === 'standard' ? 14400000 : 86400000
-      const order = {
-        id: `ORD-${Date.now()}`,
-        items,
-        subtotal,
-        deliveryFee,
-        tax,
-        total: finalTotal,
-        shippingInfo,
-        billingInfo: billingInfo.sameAsShipping ? shippingInfo : billingInfo,
-        paymentMethod: paymentInfo.method,
-        deliveryOption,
-        status: 'confirmed',
-        estimatedDelivery: new Date(Date.now() + estimatedDeliveryTime).toISOString(),
-        createdAt: new Date().toISOString()
+      // Validate user is authenticated
+      if (!isAuthenticated || !user) {
+        throw new Error('You must be logged in to place an order')
       }
       
-      // Store order in localStorage (in real app, send to backend)
-      const orders = JSON.parse(localStorage.getItem('orders') || '[]')
-      orders.push(order)
-      localStorage.setItem('orders', JSON.stringify(orders))
+      // Validate cart has items
+      if (!items || items.length === 0) {
+        throw new Error('Your cart is empty')
+      }
+      
+      // Prepare order data for Supabase with proper field mapping
+      const orderData = {
+        total_amount: parseFloat(finalTotal.toFixed(2)),
+        subtotal: parseFloat(subtotal.toFixed(2)),
+        tax_amount: parseFloat(tax.toFixed(2)),
+        delivery_fee: parseFloat(deliveryFee.toFixed(2)),
+        discount_amount: 0,
+        payment_method: paymentInfo.method,
+        shipping_address: {
+          firstName: shippingInfo.firstName.trim(),
+          lastName: shippingInfo.lastName.trim(),
+          address: shippingInfo.address.trim(),
+          city: shippingInfo.city.trim(),
+          state: shippingInfo.state.trim(),
+          zipCode: shippingInfo.zipCode.trim(),
+          phone: shippingInfo.phone.trim(),
+          email: shippingInfo.email.trim()
+        },
+        billing_address: billingInfo.sameAsShipping ? null : {
+          firstName: billingInfo.firstName.trim(),
+          lastName: billingInfo.lastName.trim(),
+          address: billingInfo.address.trim(),
+          city: billingInfo.city.trim(),
+          state: billingInfo.state.trim(),
+          zipCode: billingInfo.zipCode.trim()
+        },
+        items: items.map(item => ({
+          product_id: item.product_id || item.id,
+          product_name: item.name,
+          product_image: item.image || item.image_url,
+          quantity: parseInt(item.quantity),
+          unit_price: parseFloat(item.price)
+        })),
+        notes: `Delivery Option: ${selectedDelivery?.name} (${selectedDelivery?.description})`
+      }
+      
+      console.log('Order data prepared:', JSON.stringify(orderData, null, 2))
+      
+      // Create order in Supabase
+      console.log('Calling orderService.createOrder...')
+      const { orderService } = await import('../services/orderService')
+      const order = await orderService.createOrder(orderData)
+      
+      if (!order || !order.id || !order.order_number) {
+        throw new Error('Order was not created properly')
+      }
+      
+      console.log('✅ Order created successfully in database')
+      console.log('Order ID:', order.id)
+      console.log('Order Number:', order.order_number)
+      console.log('Order Status:', order.status)
+      console.log('Order Total:', order.total_amount)
       
       // Clear cart
-      clearCart()
+      console.log('Clearing cart...')
+      await clearCart()
+      console.log('✅ Cart cleared')
       
-      // Redirect to success page
-      navigate(`/order-success/${order.id}`)
+      // Redirect to success page with order number
+      console.log('Navigating to order success page...')
+      navigate(`/order-success/${order.order_number}`)
       
     } catch (error) {
-      console.error('Order failed:', error)
-      setErrors({ submit: 'Failed to process order. Please try again.' })
+      console.error('❌ Order placement error:', error)
+      console.error('Error details:', {
+        message: error.message,
+        stack: error.stack,
+        name: error.name
+      })
+      
+      const errorMessage = error.message || 'Failed to process order. Please try again.'
+      setErrors({ submit: errorMessage })
+      
+      // More user-friendly error messages
+      if (error.message?.includes('auth')) {
+        alert('Please log in again to continue with your order.')
+        navigate('/login')
+      } else {
+        alert(`Order Error: ${errorMessage}`)
+      }
     } finally {
       setIsLoading(false)
     }
@@ -461,7 +520,7 @@ const Checkout = () => {
                             <div className="font-semibold text-gray-900 text-base">{option.name}</div>
                             <div className="text-sm text-gray-600 mt-1">{option.description}</div>
                           </div>
-                          <div className="font-bold text-gray-900 text-lg">${option.price.toFixed(2)}</div>
+                          <div className="font-bold text-gray-900 text-lg">₹{option.price.toFixed(2)}</div>
                         </div>
                       </label>
                     ))}
@@ -656,7 +715,7 @@ const Checkout = () => {
                         <h4 className="font-semibold text-black">{item.name}</h4>
                         <p className="text-sm text-gray-600">Qty: {item.quantity}</p>
                       </div>
-                      <div className="font-bold text-black">${(item.price * item.quantity).toFixed(2)}</div>
+                      <div className="font-bold text-black">₹{(item.price * item.quantity).toFixed(2)}</div>
                     </div>
                   ))}
                 </div>
@@ -677,7 +736,7 @@ const Checkout = () => {
                     <h3 className="font-semibold text-black mb-3">Payment & Delivery</h3>
                     <div className="text-sm text-gray-600 space-y-1">
                       <p>{paymentMethods.find(m => m.id === paymentInfo.method)?.name}</p>
-                      <p>{selectedDelivery?.name} - ${selectedDelivery?.price.toFixed(2)}</p>
+                      <p>{selectedDelivery?.name} - ₹{selectedDelivery?.price.toFixed(2)}</p>
                       <p>{selectedDelivery?.description}</p>
                     </div>
                   </div>
@@ -740,7 +799,7 @@ const Checkout = () => {
                   ) : (
                     <>
                       <Lock className="h-4 w-4 mr-2" />
-                      Place Secure Order - ${finalTotal.toFixed(2)}
+                      Place Secure Order - ₹{finalTotal.toFixed(2)}
                     </>
                   )}
                 </Button>
@@ -765,7 +824,7 @@ const Checkout = () => {
                         </span>
                       </div>
                     </div>
-                    <p className="font-bold text-black text-sm">${(item.price * item.quantity).toFixed(2)}</p>
+                    <p className="font-bold text-black text-sm">₹{(item.price * item.quantity).toFixed(2)}</p>
                   </div>
                 ))}
                 
@@ -779,23 +838,23 @@ const Checkout = () => {
               <div className="border-t pt-4 mt-6 space-y-3">
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Subtotal ({itemCount} items)</span>
-                  <span className="text-black">${subtotal.toFixed(2)}</span>
+                  <span className="text-black">₹{subtotal.toFixed(2)}</span>
                 </div>
                 
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Delivery</span>
-                  <span className="text-black">${deliveryFee.toFixed(2)}</span>
+                  <span className="text-black">₹{deliveryFee.toFixed(2)}</span>
                 </div>
                 
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Tax</span>
-                  <span className="text-black">${tax.toFixed(2)}</span>
+                  <span className="text-black">₹{tax.toFixed(2)}</span>
                 </div>
                 
                 <div className="border-t pt-3">
                   <div className="flex justify-between">
                     <span className="text-lg font-bold text-black">Total</span>
-                    <span className="text-lg font-bold text-black">${finalTotal.toFixed(2)}</span>
+                    <span className="text-lg font-bold text-black">₹{finalTotal.toFixed(2)}</span>
                   </div>
                 </div>
               </div>
@@ -807,7 +866,7 @@ const Checkout = () => {
                   <span className="text-sm font-semibold text-black">Estimated Delivery</span>
                 </div>
                 <p className="text-xs text-gray-600">
-                  {selectedDelivery?.description} • Free delivery on orders over $35
+                  {selectedDelivery?.description} • Free delivery on orders over ₹1000
                 </p>
               </div>
             </div>

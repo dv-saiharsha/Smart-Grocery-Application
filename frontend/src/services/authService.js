@@ -1,173 +1,216 @@
-import api from './api'
+import { supabase } from '../lib/supabase'
 
-// Mock users for demonstration (remove when backend is ready)
-const MOCK_USERS = [
-  {
-    id: 1,
-    email: 'admin@smartgrocer.com',
-    password: 'admin123',
-    name: 'Admin User',
-    role: 'admin',
-    avatar: 'AU'
-  },
-  {
-    id: 2,
-    email: 'user@smartgrocer.com',
-    password: 'user123',
-    name: 'John Doe',
-    role: 'customer',
-    avatar: 'JD'
-  },
-  {
-    id: 3,
-    email: 'seller@smartgrocer.com',
-    password: 'seller123',
-    name: 'Jane Smith',
-    role: 'seller',
-    avatar: 'JS'
-  }
-]
-
-// Mock implementation for development
-const mockAuth = {
-  async login(email, password) {
-    // Simulate API delay
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    
-    const user = MOCK_USERS.find(u => u.email === email && u.password === password)
-    if (!user) {
-      throw new Error('Invalid email or password')
-    }
-    
-    // Generate mock token
-    const token = `mock_token_${user.id}_${Date.now()}`
-    const { password: _, ...userWithoutPassword } = user
-    
-    // Store token in localStorage
-    localStorage.setItem('token', token)
-    localStorage.setItem('user', JSON.stringify(userWithoutPassword))
-    
-    return {
-      user: userWithoutPassword,
-      token,
-      message: 'Login successful'
-    }
-  },
-
-  async getCurrentUser() {
-    // Simulate API delay
-    await new Promise(resolve => setTimeout(resolve, 500))
-    
-    const token = localStorage.getItem('token')
-    if (!token || !token.startsWith('mock_token_')) {
-      throw new Error('Invalid token')
-    }
-    
-    const user = JSON.parse(localStorage.getItem('user') || '{}')
-    if (!user.id) {
-      throw new Error('User not found')
-    }
-    
-    return user
-  },
-
-  logout() {
-    localStorage.removeItem('token')
-    localStorage.removeItem('user')
-  }
-}
-
-export const authService = {
+// Authentication service using Supabase
+const authService = {
   async login(email, password) {
     try {
-      // Try mock authentication first (for development)
-      if (import.meta.env.VITE_USE_MOCK_AUTH !== 'false') {
-        return await mockAuth.login(email, password)
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password
+      })
+      
+      if (error) throw error
+      
+      // Create basic user object immediately from auth data
+      const user = {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.user_metadata?.name || email.split('@')[0],
+        role: 'customer',
+        avatar: data.user.user_metadata?.avatar || null,
+        phone: null,
+        address: {}
       }
       
-      // Real API call
-      const response = await api.post('/auth/login', { email, password })
+      // Try to get/create profile in background (non-blocking)
+      this.ensureUserProfile(data.user).catch(err => {
+        console.warn('Profile sync failed (non-critical):', err)
+      })
       
-      // Store token and user data
-      if (response.data.token) {
-        localStorage.setItem('token', response.data.token)
-        if (response.data.user) {
-          localStorage.setItem('user', JSON.stringify(response.data.user))
-        }
+      // Store user in localStorage for quick access
+      localStorage.setItem('user', JSON.stringify(user))
+      
+      return {
+        user,
+        token: data.session.access_token
       }
-      
-      return response.data
     } catch (error) {
-      throw new Error(error.response?.data?.detail || error.message || 'Login failed')
+      throw new Error(error.message || 'Login failed')
+    }
+  },
+
+  async ensureUserProfile(authUser) {
+    try {
+      // Check if profile exists
+      const { data: userProfile, error: profileError } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle()
+      
+      // If profile doesn't exist, create it
+      if (!userProfile && (!profileError || profileError.code === 'PGRST116')) {
+        await supabase
+          .from('users')
+          .insert([{
+            id: authUser.id,
+            email: authUser.email,
+            name: authUser.user_metadata?.name || authUser.email.split('@')[0],
+            role: 'customer',
+            avatar: null
+          }])
+      }
+    } catch (error) {
+      console.error('Background profile sync error:', error)
     }
   },
 
   async signup(userData) {
     try {
-      const response = await api.post('/auth/signup', userData)
-      return response.data
+      const { email, password, name, role = 'customer' } = userData
+      
+      // Sign up with Supabase Auth
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            name,
+            role
+          }
+        }
+      })
+      
+      if (error) throw error
+      
+      // Create user profile in users table
+      if (data.user) {
+        const { error: profileError } = await supabase
+          .from('users')
+          .insert([{
+            id: data.user.id,
+            email: data.user.email,
+            name,
+            role,
+            avatar: null
+          }])
+        
+        if (profileError) {
+          console.error('Error creating user profile:', profileError)
+        }
+      }
+      
+      return {
+        message: 'Please check your email to verify your account',
+        user: data.user
+      }
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Signup failed')
+      throw new Error(error.message || 'Signup failed')
     }
   },
 
   async getCurrentUser() {
     try {
-      // Try mock authentication first (for development)
-      if (import.meta.env.VITE_USE_MOCK_AUTH !== 'false') {
-        return await mockAuth.getCurrentUser()
+      const { data: { user }, error } = await supabase.auth.getUser()
+      
+      if (error) throw error
+      if (!user) return null
+      
+      // Return user immediately from auth data
+      const userData = {
+        id: user.id,
+        email: user.email,
+        name: user.user_metadata?.name || user.email.split('@')[0],
+        role: 'customer',
+        avatar: user.user_metadata?.avatar || null,
+        phone: userProfile?.phone || null,
+        address: userProfile?.address || {}
       }
       
-      // Real API call
-      const response = await api.get('/auth/me')
-      return response.data
+      localStorage.setItem('user', JSON.stringify(userData))
+      return userData
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Failed to get user')
+      localStorage.removeItem('user')
+      throw new Error(error.message || 'Failed to get user')
     }
   },
 
   async refreshToken() {
     try {
-      const response = await api.post('/auth/refresh')
-      return response.data
+      const { data, error } = await supabase.auth.refreshSession()
+      if (error) throw error
+      return data
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Token refresh failed')
+      throw new Error(error.message || 'Token refresh failed')
     }
   },
 
   async forgotPassword(email) {
     try {
-      const response = await api.post('/auth/forgot-password', { email })
-      return response.data
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password`
+      })
+      
+      if (error) throw error
+      
+      return {
+        message: 'Password reset link has been sent to your email'
+      }
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Password reset failed')
+      throw new Error(error.message || 'Password reset failed')
     }
   },
 
-  async resetPassword(token, password) {
+  async resetPassword(newPassword) {
     try {
-      const response = await api.post('/auth/reset-password', { token, password })
-      return response.data
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword
+      })
+      
+      if (error) throw error
+      
+      return {
+        message: 'Password has been reset successfully'
+      }
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Password reset failed')
+      throw new Error(error.message || 'Password reset failed')
     }
   },
 
-  async googleLogin(token) {
+  async googleLogin() {
     try {
-      const response = await api.post('/auth/google', { token })
-      return response.data
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`
+        }
+      })
+      
+      if (error) throw error
+      return data
     } catch (error) {
-      throw new Error(error.response?.data?.detail || 'Google login failed')
+      throw new Error(error.message || 'Google login failed')
     }
   },
 
-  logout() {
-    // Clear local storage
-    localStorage.removeItem('token')
-    localStorage.removeItem('user')
-    
-    // In production, you might want to call an API endpoint to invalidate the token
-    // await api.post('/auth/logout')
+  async logout() {
+    try {
+      const { error } = await supabase.auth.signOut()
+      if (error) throw error
+      
+      localStorage.removeItem('user')
+    } catch (error) {
+      console.error('Logout error:', error)
+      localStorage.removeItem('user')
+    }
+  },
+
+  // Listen to auth state changes
+  onAuthStateChange(callback) {
+    return supabase.auth.onAuthStateChange((event, session) => {
+      callback(event, session)
+    })
   }
 }
+
+export default authService

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useReducer, useEffect } from 'react'
-import { authService } from '../services/authService'
+import authService from '../services/authService'
+import { supabase } from '../lib/supabase'
 
 const AuthContext = createContext()
 
@@ -32,12 +33,30 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     checkAuthStatus()
+    
+    // Listen to auth state changes
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_IN' && session) {
+        try {
+          const user = await authService.getCurrentUser()
+          dispatch({ type: 'AUTH_SUCCESS', payload: user })
+        } catch (error) {
+          console.error('Error getting user:', error)
+        }
+      } else if (event === 'SIGNED_OUT') {
+        dispatch({ type: 'LOGOUT' })
+      }
+    })
+
+    return () => {
+      subscription?.unsubscribe()
+    }
   }, [])
 
   const checkAuthStatus = async () => {
     try {
-      const token = localStorage.getItem('token')
-      if (token) {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (session) {
         const user = await authService.getCurrentUser()
         dispatch({ type: 'AUTH_SUCCESS', payload: user })
       } else {
@@ -45,7 +64,6 @@ export const AuthProvider = ({ children }) => {
       }
     } catch (error) {
       dispatch({ type: 'AUTH_FAILURE', payload: error.message })
-      localStorage.removeItem('token')
     }
   }
 
@@ -73,8 +91,8 @@ export const AuthProvider = ({ children }) => {
     }
   }
 
-  const logout = () => {
-    authService.logout()
+  const logout = async () => {
+    await authService.logout()
     dispatch({ type: 'LOGOUT' })
   }
 

@@ -78,7 +78,7 @@ const Offers = () => {
     {
       id: 4,
       title: "FREE DELIVERY",
-      subtitle: "On Orders Above $40",
+      subtitle: "On Orders Above ₹1000",
       description: "No delivery charges for bulk orders",
       code: "FREEDEL40",
       validUntil: "30 Dec 2024",
