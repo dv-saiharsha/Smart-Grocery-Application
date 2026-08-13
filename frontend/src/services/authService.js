@@ -52,7 +52,15 @@ const authService = {
 
   async getCurrentUser() {
     const { data: { user }, error } = await supabase.auth.getUser()
-    if (error) throw new Error(error.message)
+    // A visitor who has never signed in has no stored session, and getUser()
+    // reports that as AuthSessionMissingError. That is the normal signed-out
+    // state, not a failure worth surfacing to the user.
+    if (error) {
+      if (error.name === 'AuthSessionMissingError' || /session missing/i.test(error.message)) {
+        return null
+      }
+      throw new Error(error.message)
+    }
     if (!user) return null
 
     const profile = await fetchProfile(user.id)

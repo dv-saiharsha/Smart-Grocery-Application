@@ -6,9 +6,23 @@ on:
   pull_request:
     branches: [main]
 
+# The project ref and API URL are public (the anon key ships in the browser
+# bundle and the URL is in every request), so they live here rather than as
+# secrets. Only the access token, DB password and anon key are secrets.
+env:
+  SUPABASE_PROJECT_REF: qnrcvsfkupfjogbdixhs
+  SUPABASE_API_URL: https://qnrcvsfkupfjogbdixhs.supabase.co
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   frontend:
-    name: Lint & Build
+    name: Lint & build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -24,12 +38,16 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - run: npm ci
+
       - run: npx eslint . --ext js,jsx
 
-      - run: npm run build
+      # A missing anon key still builds — the client only reads it at runtime —
+      # so forks and PRs without secrets are not blocked here.
+      - name: Build
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_URL: ${{ env.SUPABASE_API_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: npm run build
 
       - uses: actions/upload-artifact@v4
         with:
@@ -48,14 +66,18 @@ jobs:
         with:
           version: latest
 
-      # Applies every migration plus seed.sql to a throwaway local stack, so a
-      # migration that only works against an already-populated database fails here.
       - run: supabase db start
-      - run: supabase db lint --level warning
-      - run: supabase db reset
+
+      - name: Lint schema
+        run: supabase db lint --level warning
+
+      # Applies every migration and seed.sql to a clean database, so a migration
+      # that only works against an already-populated database fails here.
+      - name: Apply migrations from scratch
+        run: supabase db reset
 
   deploy:
-    name: Deploy to production
+    name: Deploy
     runs-on: ubuntu-latest
     needs: [frontend, database]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -73,13 +95,13 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
-          supabase link --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+          supabase link --project-ref "$SUPABASE_PROJECT_REF"
           supabase db push
 
       - name: Deploy Edge Functions
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy process-payment --project-ref ${{ secrets.SUPABASE_PROJECT_REF }}
+        run: supabase functions deploy process-payment --project-ref "$SUPABASE_PROJECT_REF"
 
       - uses: actions/setup-node@v4
         with:
@@ -90,18 +112,19 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_URL: ${{ env.SUPABASE_API_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
           npm ci
           npm run build
 
-      # Requires VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID secrets.
-      # Swap this step out if you host somewhere else.
+      # Skipped rather than failed when no Vercel token is configured, so the
+      # migration and function deploys above still run on their own.
       - name: Deploy to Vercel
         working-directory: frontend
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: npx vercel deploy --prod --yes --token "$VERCEL_TOKEN" --cwd dist
+        if: ${{ env.VERCEL_TOKEN != '' }}
+        run: npx --yes vercel@latest deploy dist --prod --yes --token "$VERCEL_TOKEN"

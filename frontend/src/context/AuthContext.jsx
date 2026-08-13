@@ -103,7 +103,8 @@ export const AuthProvider = ({ children }) => {
     await loadUser()
   }
 
-  const clearError = () => dispatch({ type: 'CLEAR_ERROR' })
+  // Memoised so consumers can safely depend on it in an effect.
+  const clearError = useCallback(() => dispatch({ type: 'CLEAR_ERROR' }), [])
 
   return (
     <AuthContext.Provider value={{ ...state, login, signup, logout, updateProfile, clearError }}>

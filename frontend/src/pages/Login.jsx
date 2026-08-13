@@ -14,10 +14,13 @@ const Login = () => {
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
   
-  const { login, isAuthenticated, error } = useAuth()
+  const { login, isAuthenticated, error, clearError } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  
+
+  // Arriving at the form should never show a failure from an earlier attempt.
+  useEffect(() => { clearError() }, [clearError])
+
   useEffect(() => {
     if (isAuthenticated) {
       const from = location.state?.from?.pathname || '/'

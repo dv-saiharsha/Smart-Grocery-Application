@@ -15,9 +15,12 @@ const Signup = () => {
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
   
-  const { signup, isAuthenticated, error } = useAuth()
+  const { signup, isAuthenticated, error, clearError } = useAuth()
   const navigate = useNavigate()
-  
+
+  // Arriving at the form should never show a failure from an earlier attempt.
+  useEffect(() => { clearError() }, [clearError])
+
   useEffect(() => {
     if (isAuthenticated) {
       navigate('/', { replace: true })

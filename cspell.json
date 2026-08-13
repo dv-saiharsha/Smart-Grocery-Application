@@ -1,0 +1,32 @@
+{
+  "version": "0.2",
+  "language": "en",
+  "words": [
+    "autoprefixer",
+    "bigbasket",
+    "bnpl",
+    "clsx",
+    "cvfk",
+    "gotrue",
+    "jsonb",
+    "lucide",
+    "nullsfirst",
+    "pgcrypto",
+    "pgrst",
+    "postgrest",
+    "qnrcvsfkupfjogbdixhs",
+    "smartgrocer",
+    "supabase",
+    "tailwindcss",
+    "upsert",
+    "vercel",
+    "vite",
+    "wishlisted"
+  ],
+  "ignorePaths": [
+    "node_modules/**",
+    "frontend/dist/**",
+    "package-lock.json",
+    "supabase/seed.sql"
+  ]
+}
