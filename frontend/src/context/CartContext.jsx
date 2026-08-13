@@ -1,157 +1,150 @@
-import React, { createContext, useContext, useReducer, useEffect } from 'react'
+import { createContext, useContext, useReducer, useEffect, useCallback, useRef } from 'react'
 import { cartService } from '../services/cartService'
 import { useAuth } from './AuthContext'
 
 const CartContext = createContext()
 
+const GUEST_CART_KEY = 'cart'
+
 const initialState = {
   items: [],
   total: 0,
   itemCount: 0,
-  loading: false
+  loading: false,
 }
+
+const withTotals = (items) => ({
+  items,
+  total: items.reduce((sum, item) => sum + item.price * item.quantity, 0),
+  itemCount: items.reduce((sum, item) => sum + item.quantity, 0),
+  loading: false,
+})
 
 const cartReducer = (state, action) => {
   switch (action.type) {
-    case 'LOAD_CART':
-      return { ...state, ...action.payload, loading: false }
+    case 'SET_ITEMS':
+      return withTotals(action.payload)
     case 'SET_LOADING':
       return { ...state, loading: action.payload }
     case 'ADD_ITEM': {
-      const existingItem = state.items.find(item => item.id === action.payload.id)
-      let updatedItems
-      
-      if (existingItem) {
-        updatedItems = state.items.map(item =>
-          item.id === action.payload.id
-            ? { ...item, quantity: item.quantity + action.payload.quantity }
-            : item
-        )
-      } else {
-        updatedItems = [...state.items, action.payload]
-      }
-      
-      const total = updatedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0)
-      const itemCount = updatedItems.reduce((sum, item) => sum + item.quantity, 0)
-      
-      return { items: updatedItems, total, itemCount, loading: false }
+      const existing = state.items.find(item => item.id === action.payload.id)
+      const items = existing
+        ? state.items.map(item =>
+            item.id === action.payload.id
+              ? { ...item, quantity: item.quantity + action.payload.quantity }
+              : item
+          )
+        : [...state.items, action.payload]
+      return withTotals(items)
     }
-    case 'REMOVE_ITEM': {
-      const updatedItems = state.items.filter(item => item.id !== action.payload)
-      const total = updatedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0)
-      const itemCount = updatedItems.reduce((sum, item) => sum + item.quantity, 0)
-      
-      return { items: updatedItems, total, itemCount, loading: false }
-    }
-    case 'UPDATE_QUANTITY': {
-      const updatedItems = state.items.map(item =>
-        item.id === action.payload.id
-          ? { ...item, quantity: action.payload.quantity }
-          : item
-      ).filter(item => item.quantity > 0)
-      
-      const total = updatedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0)
-      const itemCount = updatedItems.reduce((sum, item) => sum + item.quantity, 0)
-      
-      return { items: updatedItems, total, itemCount, loading: false }
-    }
+    case 'REMOVE_ITEM':
+      return withTotals(state.items.filter(item => item.id !== action.payload))
+    case 'UPDATE_QUANTITY':
+      return withTotals(
+        state.items
+          .map(item => (item.id === action.payload.id ? { ...item, quantity: action.payload.quantity } : item))
+          .filter(item => item.quantity > 0)
+      )
     case 'CLEAR_CART':
-      return { ...initialState, loading: false }
+      return { ...initialState }
     default:
       return state
+  }
+}
+
+const readGuestCart = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GUEST_CART_KEY) ?? '{}')
+    return Array.isArray(saved.items) ? saved.items : []
+  } catch {
+    return []
   }
 }
 
 export const CartProvider = ({ children }) => {
   const [state, dispatch] = useReducer(cartReducer, initialState)
   const { isAuthenticated, user } = useAuth()
+  const mergedForUser = useRef(null)
 
-  const loadCart = async () => {
-    if (!isAuthenticated) return
-    
+  const loadCart = useCallback(async () => {
+    dispatch({ type: 'SET_LOADING', payload: true })
     try {
-      dispatch({ type: 'SET_LOADING', payload: true })
-      const cartItems = await cartService.getCart()
-      
-      console.log('Cart items loaded:', cartItems)
-      
-      // Check if cartItems is valid
-      if (!cartItems || cartItems.length === 0) {
-        dispatch({ type: 'LOAD_CART', payload: { items: [], total: 0, itemCount: 0 } })
-        return
-      }
-      
-      // Transform cart items to match state structure
-      const items = cartItems.map(item => ({
-        id: item.id,
-        product_id: item.product_id,
-        name: item.products?.name || 'Unknown Product',
-        price: parseFloat(item.products?.price || 0),
-        image: item.products?.image_url || '',
-        quantity: item.quantity,
-        stock: item.products?.stock || 0,
-        unit: item.products?.unit || 'unit'
-      }))
-      
-      const total = items.reduce((sum, item) => sum + (item.price * item.quantity), 0)
-      const itemCount = items.reduce((sum, item) => sum + item.quantity, 0)
-      
-      console.log('Cart loaded:', { itemCount, total, items })
-      
-      dispatch({ type: 'LOAD_CART', payload: { items, total, itemCount } })
+      const rows = await cartService.getCart()
+      dispatch({
+        type: 'SET_ITEMS',
+        payload: rows.map(row => ({
+          id: row.id,
+          product_id: row.product_id,
+          name: row.products?.name ?? 'Unknown product',
+          price: parseFloat(row.products?.price ?? 0),
+          image: row.products?.image_url ?? '',
+          quantity: row.quantity,
+          stock: row.products?.stock ?? 0,
+          unit: row.products?.unit ?? 'unit',
+        })),
+      })
     } catch (error) {
-      console.error('Error loading cart:', error)
+      console.error('Failed to load cart:', error)
       dispatch({ type: 'SET_LOADING', payload: false })
     }
-  }
+  }, [])
 
   useEffect(() => {
-    if (isAuthenticated && user) {
-      loadCart()
-    } else {
-      // Load from localStorage for guest users
-      const savedCart = localStorage.getItem('cart')
-      if (savedCart) {
-        dispatch({ type: 'LOAD_CART', payload: JSON.parse(savedCart) })
+    if (!isAuthenticated || !user) {
+      mergedForUser.current = null
+      dispatch({ type: 'SET_ITEMS', payload: readGuestCart() })
+      return
+    }
+
+    // Carry anything added while signed out into the account cart, once per user.
+    const sync = async () => {
+      if (mergedForUser.current !== user.id) {
+        mergedForUser.current = user.id
+        const guestItems = readGuestCart()
+        if (guestItems.length) {
+          try {
+            await cartService.mergeGuestCart(guestItems)
+            localStorage.removeItem(GUEST_CART_KEY)
+          } catch (error) {
+            console.error('Failed to merge guest cart:', error)
+          }
+        }
       }
+      await loadCart()
     }
-  }, [isAuthenticated, user])
+
+    sync()
+  }, [isAuthenticated, user, loadCart])
 
   useEffect(() => {
-    // Save cart to localStorage for guest users
     if (!isAuthenticated) {
-      localStorage.setItem('cart', JSON.stringify(state))
+      localStorage.setItem(GUEST_CART_KEY, JSON.stringify({ items: state.items }))
     }
-  }, [state, isAuthenticated])
+  }, [state.items, isAuthenticated])
 
   const addItem = async (product, quantity = 1) => {
-    console.log('addItem called - isAuthenticated:', isAuthenticated, 'user:', user)
-    
     if (!isAuthenticated || !user) {
-      // Local cart for guest users
-      console.log('Adding to local cart (guest):', product.name, 'x', quantity)
       dispatch({
         type: 'ADD_ITEM',
         payload: {
           id: product.id,
           product_id: product.id,
           name: product.name,
-          price: product.price,
-          image: product.image_url || product.image,
-          quantity
-        }
+          price: parseFloat(product.price),
+          image: product.imageUrl ?? product.image_url ?? product.image ?? '',
+          quantity,
+          stock: product.stock ?? 0,
+          unit: product.unit ?? 'unit',
+        },
       })
       return
     }
 
+    dispatch({ type: 'SET_LOADING', payload: true })
     try {
-      dispatch({ type: 'SET_LOADING', payload: true })
-      console.log('Adding to cart (authenticated) - user.id:', user.id, 'product:', product.name, 'x', quantity)
       await cartService.addToCart(product.id, quantity)
       await loadCart()
-      console.log('Cart updated successfully')
     } catch (error) {
-      console.error('Error adding to cart:', error)
       dispatch({ type: 'SET_LOADING', payload: false })
       throw error
     }
@@ -159,17 +152,15 @@ export const CartProvider = ({ children }) => {
 
   const removeItem = async (itemId) => {
     if (!isAuthenticated) {
-      // Local cart for guest users
       dispatch({ type: 'REMOVE_ITEM', payload: itemId })
       return
     }
 
+    dispatch({ type: 'SET_LOADING', payload: true })
     try {
-      dispatch({ type: 'SET_LOADING', payload: true })
       await cartService.removeFromCart(itemId)
       await loadCart()
     } catch (error) {
-      console.error('Error removing from cart:', error)
       dispatch({ type: 'SET_LOADING', payload: false })
       throw error
     }
@@ -177,13 +168,12 @@ export const CartProvider = ({ children }) => {
 
   const updateQuantity = async (itemId, quantity) => {
     if (!isAuthenticated) {
-      // Local cart for guest users
       dispatch({ type: 'UPDATE_QUANTITY', payload: { id: itemId, quantity } })
       return
     }
 
+    dispatch({ type: 'SET_LOADING', payload: true })
     try {
-      dispatch({ type: 'SET_LOADING', payload: true })
       if (quantity <= 0) {
         await cartService.removeFromCart(itemId)
       } else {
@@ -191,7 +181,6 @@ export const CartProvider = ({ children }) => {
       }
       await loadCart()
     } catch (error) {
-      console.error('Error updating cart:', error)
       dispatch({ type: 'SET_LOADING', payload: false })
       throw error
     }
@@ -199,32 +188,36 @@ export const CartProvider = ({ children }) => {
 
   const clearCart = async () => {
     if (!isAuthenticated) {
-      // Local cart for guest users
+      localStorage.removeItem(GUEST_CART_KEY)
       dispatch({ type: 'CLEAR_CART' })
       return
     }
 
+    dispatch({ type: 'SET_LOADING', payload: true })
     try {
-      dispatch({ type: 'SET_LOADING', payload: true })
       await cartService.clearCart()
       dispatch({ type: 'CLEAR_CART' })
     } catch (error) {
-      console.error('Error clearing cart:', error)
       dispatch({ type: 'SET_LOADING', payload: false })
       throw error
     }
   }
 
-  const value = {
-    ...state,
-    addItem,
-    removeItem,
-    removeFromCart: removeItem, // Alias for compatibility
-    updateQuantity,
-    clearCart
-  }
-
-  return <CartContext.Provider value={value}>{children}</CartContext.Provider>
+  return (
+    <CartContext.Provider
+      value={{
+        ...state,
+        addItem,
+        removeItem,
+        removeFromCart: removeItem,
+        updateQuantity,
+        clearCart,
+        reloadCart: loadCart,
+      }}
+    >
+      {children}
+    </CartContext.Provider>
+  )
 }
 
 export const useCart = () => {

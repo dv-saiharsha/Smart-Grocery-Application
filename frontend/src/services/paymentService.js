@@ -1,38 +1,42 @@
-import api from './api'
+import { supabase } from '../lib/supabase'
 
+// Payment confirmation runs in the process-payment Edge Function: the orders
+// table refuses client-side writes to payment_status, so the charge and the
+// status flip both happen server-side with the amount read from the order row.
 export const paymentService = {
-  async createPaymentIntent(amount, currency = 'usd') {
-    const response = await api.post('/payments/create-intent', { amount, currency })
-    return response.data
-  },
-
-  async confirmPayment(paymentIntentId, paymentMethodId) {
-    const response = await api.post('/payments/confirm', {
-      payment_intent_id: paymentIntentId,
-      payment_method_id: paymentMethodId
+  async confirmPayment(orderId, paymentMethodId = null) {
+    const { data, error } = await supabase.functions.invoke('process-payment', {
+      body: { order_id: orderId, payment_method_id: paymentMethodId },
     })
-    return response.data
-  },
 
-  async processRazorpayPayment(orderId, paymentId, signature) {
-    const response = await api.post('/payments/razorpay/verify', {
-      razorpay_order_id: orderId,
-      razorpay_payment_id: paymentId,
-      razorpay_signature: signature
-    })
-    return response.data
+    if (error) {
+      const message = await extractFunctionError(error)
+      throw new Error(message)
+    }
+    if (data?.error) throw new Error(data.error)
+
+    return data
   },
 
   async getPaymentHistory() {
-    const response = await api.get('/payments/history')
-    return response.data
-  },
+    const { data, error } = await supabase
+      .from('orders')
+      .select('id, order_number, total_amount, payment_method, payment_status, created_at')
+      .neq('payment_status', 'pending')
+      .order('created_at', { ascending: false })
 
-  async refundPayment(paymentId, amount) {
-    const response = await api.post('/payments/refund', {
-      payment_id: paymentId,
-      amount
-    })
-    return response.data
+    if (error) throw new Error(error.message)
+    return data ?? []
+  },
+}
+
+// Edge Function errors carry their JSON body on the response, not in error.message.
+const extractFunctionError = async (error) => {
+  try {
+    const body = await error.context?.json()
+    if (body?.error) return body.error
+  } catch {
+    // Non-JSON response — fall through to the generic message.
   }
+  return error.message || 'Payment failed'
 }

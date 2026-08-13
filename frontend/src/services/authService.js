@@ -1,216 +1,115 @@
 import { supabase } from '../lib/supabase'
 
-// Authentication service using Supabase
+// Profiles are created by the on_auth_user_created database trigger, so the
+// client never inserts them — it only reads and updates its own row.
+const toAppUser = (authUser, profile) => ({
+  id: authUser.id,
+  email: authUser.email,
+  full_name: profile?.full_name || authUser.user_metadata?.name || authUser.email.split('@')[0],
+  role: profile?.role ?? 'customer',
+  avatar_url: profile?.avatar_url ?? null,
+  phone: profile?.phone ?? null,
+  address: profile?.address ?? {},
+})
+
+const fetchProfile = async (userId) => {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, email, full_name, phone, avatar_url, role, address')
+    .eq('id', userId)
+    .maybeSingle()
+
+  if (error) throw new Error(error.message)
+  return data
+}
+
 const authService = {
   async login(email, password) {
-    try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password
-      })
-      
-      if (error) throw error
-      
-      // Create basic user object immediately from auth data
-      const user = {
-        id: data.user.id,
-        email: data.user.email,
-        name: data.user.user_metadata?.name || email.split('@')[0],
-        role: 'customer',
-        avatar: data.user.user_metadata?.avatar || null,
-        phone: null,
-        address: {}
-      }
-      
-      // Try to get/create profile in background (non-blocking)
-      this.ensureUserProfile(data.user).catch(err => {
-        console.warn('Profile sync failed (non-critical):', err)
-      })
-      
-      // Store user in localStorage for quick access
-      localStorage.setItem('user', JSON.stringify(user))
-      
-      return {
-        user,
-        token: data.session.access_token
-      }
-    } catch (error) {
-      throw new Error(error.message || 'Login failed')
-    }
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+    if (error) throw new Error(error.message)
+
+    const profile = await fetchProfile(data.user.id)
+    return { user: toAppUser(data.user, profile), session: data.session }
   },
 
-  async ensureUserProfile(authUser) {
-    try {
-      // Check if profile exists
-      const { data: userProfile, error: profileError } = await supabase
-        .from('users')
-        .select('*')
-        .eq('id', authUser.id)
-        .maybeSingle()
-      
-      // If profile doesn't exist, create it
-      if (!userProfile && (!profileError || profileError.code === 'PGRST116')) {
-        await supabase
-          .from('users')
-          .insert([{
-            id: authUser.id,
-            email: authUser.email,
-            name: authUser.user_metadata?.name || authUser.email.split('@')[0],
-            role: 'customer',
-            avatar: null
-          }])
-      }
-    } catch (error) {
-      console.error('Background profile sync error:', error)
-    }
-  },
+  async signup({ email, password, name, full_name }) {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { name: full_name || name } },
+    })
+    if (error) throw new Error(error.message)
 
-  async signup(userData) {
-    try {
-      const { email, password, name, role = 'customer' } = userData
-      
-      // Sign up with Supabase Auth
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: {
-            name,
-            role
-          }
-        }
-      })
-      
-      if (error) throw error
-      
-      // Create user profile in users table
-      if (data.user) {
-        const { error: profileError } = await supabase
-          .from('users')
-          .insert([{
-            id: data.user.id,
-            email: data.user.email,
-            name,
-            role,
-            avatar: null
-          }])
-        
-        if (profileError) {
-          console.error('Error creating user profile:', profileError)
-        }
-      }
-      
-      return {
-        message: 'Please check your email to verify your account',
-        user: data.user
-      }
-    } catch (error) {
-      throw new Error(error.message || 'Signup failed')
+    // With email confirmation on there is no session yet, so there is nothing
+    // to read back — the profile row already exists via the signup trigger.
+    if (!data.session) {
+      return { user: null, needsEmailConfirmation: true, message: 'Check your email to confirm your account' }
     }
+
+    const profile = await fetchProfile(data.user.id)
+    return { user: toAppUser(data.user, profile), needsEmailConfirmation: false }
   },
 
   async getCurrentUser() {
-    try {
-      const { data: { user }, error } = await supabase.auth.getUser()
-      
-      if (error) throw error
-      if (!user) return null
-      
-      // Return user immediately from auth data
-      const userData = {
-        id: user.id,
-        email: user.email,
-        name: user.user_metadata?.name || user.email.split('@')[0],
-        role: 'customer',
-        avatar: user.user_metadata?.avatar || null,
-        phone: userProfile?.phone || null,
-        address: userProfile?.address || {}
-      }
-      
-      localStorage.setItem('user', JSON.stringify(userData))
-      return userData
-    } catch (error) {
-      localStorage.removeItem('user')
-      throw new Error(error.message || 'Failed to get user')
-    }
+    const { data: { user }, error } = await supabase.auth.getUser()
+    if (error) throw new Error(error.message)
+    if (!user) return null
+
+    const profile = await fetchProfile(user.id)
+    return toAppUser(user, profile)
   },
 
-  async refreshToken() {
-    try {
-      const { data, error } = await supabase.auth.refreshSession()
-      if (error) throw error
-      return data
-    } catch (error) {
-      throw new Error(error.message || 'Token refresh failed')
-    }
+  async updateProfile(updates) {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) throw new Error('You must be signed in to update your profile')
+
+    const { data, error } = await supabase
+      .from('profiles')
+      .update({
+        full_name: updates.full_name,
+        phone: updates.phone,
+        avatar_url: updates.avatar_url,
+        address: updates.address,
+      })
+      .eq('id', user.id)
+      .select()
+      .single()
+
+    if (error) throw new Error(error.message)
+    return data
   },
 
   async forgotPassword(email) {
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/reset-password`
-      })
-      
-      if (error) throw error
-      
-      return {
-        message: 'Password reset link has been sent to your email'
-      }
-    } catch (error) {
-      throw new Error(error.message || 'Password reset failed')
-    }
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/reset-password`,
+    })
+    if (error) throw new Error(error.message)
+    return { message: 'Password reset link sent to your email' }
   },
 
   async resetPassword(newPassword) {
-    try {
-      const { error } = await supabase.auth.updateUser({
-        password: newPassword
-      })
-      
-      if (error) throw error
-      
-      return {
-        message: 'Password has been reset successfully'
-      }
-    } catch (error) {
-      throw new Error(error.message || 'Password reset failed')
-    }
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    if (error) throw new Error(error.message)
+    return { message: 'Password updated' }
   },
 
   async googleLogin() {
-    try {
-      const { data, error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: `${window.location.origin}/auth/callback`
-        }
-      })
-      
-      if (error) throw error
-      return data
-    } catch (error) {
-      throw new Error(error.message || 'Google login failed')
-    }
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
+    })
+    if (error) throw new Error(error.message)
+    return data
   },
 
   async logout() {
-    try {
-      const { error } = await supabase.auth.signOut()
-      if (error) throw error
-      
-      localStorage.removeItem('user')
-    } catch (error) {
-      console.error('Logout error:', error)
-      localStorage.removeItem('user')
-    }
+    const { error } = await supabase.auth.signOut()
+    if (error) throw new Error(error.message)
   },
 
-  // Listen to auth state changes
   onAuthStateChange(callback) {
-    return supabase.auth.onAuthStateChange((event, session) => {
-      callback(event, session)
-    })
-  }
+    return supabase.auth.onAuthStateChange(callback)
+  },
 }
 
 export default authService

@@ -5,7 +5,9 @@ import { Badge } from '../components/ui/badge'
 import { Input } from '../components/ui/input'
 import { useAuth } from '../context/AuthContext'
 import { useCart } from '../context/CartContext'
-import { 
+import { useToast } from '../components/ui/use-toast'
+import { orderService } from '../services/orderService'
+import {
   Package,
   Search,
   Filter,
@@ -22,11 +24,24 @@ import {
   X
 } from 'lucide-react'
 
+const STATUS_MESSAGES = {
+  pending: 'Order placed and awaiting confirmation',
+  confirmed: 'Order confirmed and being processed',
+  preparing: "We're preparing your order",
+  packed: 'Your order is packed and ready for dispatch',
+  out_for_delivery: 'Your order is on the way',
+  delivered: 'Order delivered successfully',
+  cancelled: 'This order was cancelled'
+}
+
+const CANCELLABLE_STATUSES = ['pending', 'confirmed']
+
 const Orders = () => {
   const navigate = useNavigate()
   const { user, isAuthenticated } = useAuth()
   const { addItem } = useCart()
-  
+  const { toast } = useToast()
+
   const [orders, setOrders] = useState([])
   const [filteredOrders, setFilteredOrders] = useState([])
   const [searchTerm, setSearchTerm] = useState('')
@@ -34,7 +49,8 @@ const Orders = () => {
   const [dateFilter, setDateFilter] = useState('all')
   const [showFilters, setShowFilters] = useState(false)
   const [loading, setLoading] = useState(true)
-  
+  const [cancellingId, setCancellingId] = useState(null)
+
   useEffect(() => {
     if (!isAuthenticated) {
       navigate('/login')
@@ -50,8 +66,7 @@ const Orders = () => {
     if (!isAuthenticated) return
     
     const interval = setInterval(() => {
-      console.log('🔄 Auto-refreshing orders...')
-      loadOrders()
+      loadOrders({ silent: true })
     }, 30000) // 30 seconds
     
     return () => clearInterval(interval)
@@ -61,34 +76,23 @@ const Orders = () => {
     applyFilters()
   }, [orders, searchTerm, statusFilter, dateFilter])
   
-  const loadOrders = async () => {
+  const loadOrders = async ({ silent = false } = {}) => {
     try {
       setLoading(true)
-      console.log('📦 Loading orders from Supabase...')
-      
-      const { orderService } = await import('../services/orderService')
+
       const ordersData = await orderService.getUserOrders()
-      
-      console.log('📦 Orders loaded from DB:', ordersData?.length || 0, 'orders')
-      
+
       if (!ordersData || ordersData.length === 0) {
-        console.log('📦 No orders found for user')
         setOrders([])
         setLoading(false)
         return
       }
-      
+
       // Process and sort orders
       const processedOrders = ordersData.map(order => {
-        console.log('Processing order:', order.order_number, {
-          status: order.status,
-          total: order.total_amount,
-          items: order.order_items?.length || 0
-        })
-        
         return {
           ...order,
-          id: order.order_number,
+          orderNumber: order.order_number,
           total: parseFloat(order.total_amount || 0),
           subtotal: parseFloat(order.subtotal || 0),
           tax: parseFloat(order.tax_amount || 0),
@@ -97,9 +101,9 @@ const Orders = () => {
           paymentMethod: order.payment_method || 'card',
           paymentStatus: order.payment_status || 'pending',
           createdAt: new Date(order.created_at),
-          estimatedDelivery: order.estimated_delivery_date 
-            ? new Date(order.estimated_delivery_date) 
-            : new Date(new Date(order.created_at).getTime() + 4 * 60 * 60 * 1000), // Add 4 hours
+          estimatedDelivery: order.estimated_delivery_date
+            ? new Date(order.estimated_delivery_date)
+            : null,
           shippingInfo: {
             firstName: order.shipping_address?.firstName || '',
             lastName: order.shipping_address?.lastName || '',
@@ -122,33 +126,57 @@ const Orders = () => {
         }
       })
       
-      const sortedOrders = processedOrders.sort((a, b) => 
+      const sortedOrders = processedOrders.sort((a, b) =>
         b.createdAt.getTime() - a.createdAt.getTime()
       )
-      
-      console.log('✅ Processed orders:', sortedOrders.length)
-      sortedOrders.forEach(order => {
-        console.log(`  - ${order.id}: ₹${order.total.toFixed(2)}, ${order.items.length} items, ${order.status}`)
-      })
-      
+
       setOrders(sortedOrders)
     } catch (error) {
-      console.error('❌ Error loading orders:', error)
+      console.error('Error loading orders:', error)
       setOrders([])
+      if (!silent) {
+        toast({
+          title: 'Could not load your orders',
+          description: error?.message || 'Please try again in a moment.',
+          variant: 'destructive'
+        })
+      }
     } finally {
       setLoading(false)
     }
   }
-  
+
+  const handleCancelOrder = async (order) => {
+    setCancellingId(order.id)
+    try {
+      const cancelled = await orderService.cancelOrder(order.id)
+      toast({
+        title: 'Order cancelled',
+        description: cancelled?.payment_status === 'refunded'
+          ? `Order #${order.orderNumber} has been cancelled and refunded.`
+          : `Order #${order.orderNumber} has been cancelled.`
+      })
+      await loadOrders()
+    } catch (error) {
+      toast({
+        title: 'Could not cancel order',
+        description: error?.message || 'This order can no longer be cancelled.',
+        variant: 'destructive'
+      })
+    } finally {
+      setCancellingId(null)
+    }
+  }
+
   const applyFilters = () => {
     let filtered = [...orders]
     
     // Search filter
     if (searchTerm) {
       filtered = filtered.filter(order =>
-        order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.items.some(item => 
-          item.name.toLowerCase().includes(searchTerm.toLowerCase())
+        (order.orderNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+        order.items.some(item =>
+          (item.name || '').toLowerCase().includes(searchTerm.toLowerCase())
         )
       )
     }
@@ -187,44 +215,58 @@ const Orders = () => {
   
   const getStatusBadge = (status) => {
     const statusConfig = {
+      pending: { color: 'bg-gray-100 text-gray-800', text: 'Pending' },
       confirmed: { color: 'bg-gray-100 text-gray-800', text: 'Confirmed' },
       preparing: { color: 'bg-gray-200 text-gray-800', text: 'Preparing' },
-      'out-for-delivery': { color: 'bg-gray-300 text-gray-800', text: 'Out for Delivery' },
+      packed: { color: 'bg-gray-200 text-gray-800', text: 'Packed' },
+      out_for_delivery: { color: 'bg-gray-300 text-gray-800', text: 'Out for Delivery' },
       delivered: { color: 'bg-black text-white', text: 'Delivered' },
       cancelled: { color: 'bg-gray-400 text-white', text: 'Cancelled' }
     }
-    
-    const config = statusConfig[status] || statusConfig.confirmed
+
+    const config = statusConfig[status] || statusConfig.pending
     return (
       <Badge className={config.color}>
         {config.text}
       </Badge>
     )
   }
-  
+
   const getStatusIcon = (status) => {
     switch (status) {
       case 'confirmed':
         return <CheckCircle className="h-4 w-4 text-gray-600" />
       case 'preparing':
+      case 'packed':
         return <Package className="h-4 w-4 text-gray-600" />
-      case 'out-for-delivery':
+      case 'out_for_delivery':
         return <Truck className="h-4 w-4 text-gray-600" />
       case 'delivered':
         return <CheckCircle className="h-4 w-4 text-black" />
+      case 'cancelled':
+        return <X className="h-4 w-4 text-gray-600" />
       default:
         return <Clock className="h-4 w-4 text-gray-600" />
     }
   }
   
-  const handleReorder = (order) => {
-    // Add all items from the order back to cart
-    order.items.forEach(item => {
-      addItem(item, item.quantity)
-    })
-    
-    // Navigate to cart
-    navigate('/cart')
+  const handleReorder = async (order) => {
+    try {
+      // order_items.id is the line-item id, so the cart has to be given product_id
+      for (const item of order.items) {
+        await addItem(
+          { id: item.product_id, name: item.name, price: item.price, image: item.image },
+          item.quantity
+        )
+      }
+      navigate('/cart')
+    } catch (error) {
+      toast({
+        title: 'Could not add these items to your cart',
+        description: error?.message || 'Some products may no longer be available.',
+        variant: 'destructive'
+      })
+    }
   }
   
   const formatDate = (date) => {
@@ -309,9 +351,11 @@ const Orders = () => {
                     className="w-full p-2 border border-gray-300 rounded-lg"
                   >
                     <option value="all">All Orders</option>
+                    <option value="pending">Pending</option>
                     <option value="confirmed">Confirmed</option>
                     <option value="preparing">Preparing</option>
-                    <option value="out-for-delivery">Out for Delivery</option>
+                    <option value="packed">Packed</option>
+                    <option value="out_for_delivery">Out for Delivery</option>
                     <option value="delivered">Delivered</option>
                     <option value="cancelled">Cancelled</option>
                   </select>
@@ -371,7 +415,7 @@ const Orders = () => {
                 <div className="flex flex-col sm:flex-row justify-between items-start gap-4 mb-4">
                   <div className="flex-1">
                     <div className="flex items-center gap-3 mb-2">
-                      <h3 className="text-lg font-bold text-black">Order #{order.id}</h3>
+                      <h3 className="text-lg font-bold text-black">Order #{order.orderNumber}</h3>
                       {getStatusBadge(order.status)}
                     </div>
                     
@@ -394,13 +438,13 @@ const Orders = () => {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => navigate(`/track-order/${order.id}`)}
+                      onClick={() => navigate(`/track-order/${order.orderNumber}`)}
                       className="border-gray-300"
                     >
                       <Eye className="h-4 w-4 mr-1" />
                       Track
                     </Button>
-                    
+
                     <Button
                       variant="outline"
                       size="sm"
@@ -410,7 +454,20 @@ const Orders = () => {
                       <RotateCcw className="h-4 w-4 mr-1" />
                       Reorder
                     </Button>
-                    
+
+                    {CANCELLABLE_STATUSES.includes(order.status) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleCancelOrder(order)}
+                        disabled={cancellingId === order.id}
+                        className="border-gray-300"
+                      >
+                        <X className="h-4 w-4 mr-1" />
+                        {cancellingId === order.id ? 'Cancelling...' : 'Cancel'}
+                      </Button>
+                    )}
+
                     <Button
                       variant="ghost"
                       size="sm"
@@ -426,22 +483,20 @@ const Orders = () => {
                   {getStatusIcon(order.status)}
                   <div className="flex-1">
                     <p className="text-sm font-medium text-black">
-                      {order.status === 'delivered' ? 'Order delivered successfully' :
-                       order.status === 'out-for-delivery' ? 'Your order is on the way' :
-                       order.status === 'preparing' ? 'We\'re preparing your order' :
-                       'Order confirmed and being processed'}
+                      {STATUS_MESSAGES[order.status] || STATUS_MESSAGES.pending}
                     </p>
-                    {order.status === 'delivered' && (
+                    {order.status !== 'delivered' && order.status !== 'cancelled' && order.estimatedDelivery && (
                       <p className="text-xs text-gray-600">
-                        Delivered on {formatDate(order.estimatedDelivery)}
+                        Estimated delivery {formatDate(order.estimatedDelivery)}
                       </p>
                     )}
                   </div>
-                  
+
                   {order.status === 'delivered' && (
                     <Button
                       variant="ghost"
                       size="sm"
+                      onClick={() => navigate(`/track-order/${order.orderNumber}?tab=support`)}
                       className="text-gray-600 hover:text-black"
                     >
                       <Star className="h-4 w-4 mr-1" />

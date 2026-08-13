@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useReducer, useEffect } from 'react'
+import { createContext, useContext, useReducer, useEffect, useCallback } from 'react'
 import authService from '../services/authService'
 import { supabase } from '../lib/supabase'
 
@@ -8,7 +8,7 @@ const initialState = {
   user: null,
   isAuthenticated: false,
   loading: true,
-  error: null
+  error: null,
 }
 
 const authReducer = (state, action) => {
@@ -31,33 +31,10 @@ const authReducer = (state, action) => {
 export const AuthProvider = ({ children }) => {
   const [state, dispatch] = useReducer(authReducer, initialState)
 
-  useEffect(() => {
-    checkAuthStatus()
-    
-    // Listen to auth state changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session) {
-        try {
-          const user = await authService.getCurrentUser()
-          dispatch({ type: 'AUTH_SUCCESS', payload: user })
-        } catch (error) {
-          console.error('Error getting user:', error)
-        }
-      } else if (event === 'SIGNED_OUT') {
-        dispatch({ type: 'LOGOUT' })
-      }
-    })
-
-    return () => {
-      subscription?.unsubscribe()
-    }
-  }, [])
-
-  const checkAuthStatus = async () => {
+  const loadUser = useCallback(async () => {
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      if (session) {
-        const user = await authService.getCurrentUser()
+      const user = await authService.getCurrentUser()
+      if (user) {
         dispatch({ type: 'AUTH_SUCCESS', payload: user })
       } else {
         dispatch({ type: 'AUTH_FAILURE', payload: null })
@@ -65,7 +42,25 @@ export const AuthProvider = ({ children }) => {
     } catch (error) {
       dispatch({ type: 'AUTH_FAILURE', payload: error.message })
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    loadUser()
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        dispatch({ type: 'LOGOUT' })
+        return
+      }
+      // Supabase warns against awaiting inside this callback — it holds an
+      // internal lock, so the profile fetch is deferred to a fresh task.
+      if (session && ['SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED', 'INITIAL_SESSION'].includes(event)) {
+        setTimeout(loadUser, 0)
+      }
+    })
+
+    return () => subscription?.unsubscribe()
+  }, [loadUser])
 
   const login = async (email, password) => {
     dispatch({ type: 'AUTH_START' })
@@ -83,6 +78,10 @@ export const AuthProvider = ({ children }) => {
     dispatch({ type: 'AUTH_START' })
     try {
       const result = await authService.signup(userData)
+      if (result.needsEmailConfirmation) {
+        dispatch({ type: 'AUTH_FAILURE', payload: null })
+        return { success: true, needsEmailConfirmation: true, message: result.message }
+      }
       dispatch({ type: 'AUTH_SUCCESS', payload: result.user })
       return { success: true, user: result.user }
     } catch (error) {
@@ -92,23 +91,25 @@ export const AuthProvider = ({ children }) => {
   }
 
   const logout = async () => {
-    await authService.logout()
-    dispatch({ type: 'LOGOUT' })
+    try {
+      await authService.logout()
+    } finally {
+      dispatch({ type: 'LOGOUT' })
+    }
   }
 
-  const clearError = () => {
-    dispatch({ type: 'CLEAR_ERROR' })
+  const updateProfile = async (updates) => {
+    await authService.updateProfile(updates)
+    await loadUser()
   }
 
-  const value = {
-    ...state,
-    login,
-    signup,
-    logout,
-    clearError
-  }
+  const clearError = () => dispatch({ type: 'CLEAR_ERROR' })
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+  return (
+    <AuthContext.Provider value={{ ...state, login, signup, logout, updateProfile, clearError }}>
+      {children}
+    </AuthContext.Provider>
+  )
 }
 
 export const useAuth = () => {

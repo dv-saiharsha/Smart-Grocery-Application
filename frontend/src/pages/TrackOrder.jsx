@@ -1,6 +1,6 @@
 import React from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { formatDistanceToNow } from 'date-fns'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -8,26 +8,93 @@ import { useToast } from '../components/ui/use-toast'
 import { orderService } from '../services/orderService'
 import { Package, Truck, MapPin, Clock, CheckCircle, Phone, ArrowLeft, Navigation, Star, AlertCircle, RefreshCw, Headphones, Mail, User } from 'lucide-react'
 
+const STATUS_LABELS = {
+  pending: 'Order Placed',
+  confirmed: 'Order Confirmed',
+  preparing: 'Preparing',
+  packed: 'Packed',
+  out_for_delivery: 'Out for Delivery',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled'
+}
+
+const ISSUE_TYPES = [
+  { value: 'missing_items', label: 'Missing items' },
+  { value: 'damaged_items', label: 'Damaged or spoiled items' },
+  { value: 'wrong_items', label: 'Wrong items delivered' },
+  { value: 'late_delivery', label: 'Late delivery' },
+  { value: 'other', label: 'Something else' }
+]
+
+const TABS = ['timeline', 'details', 'support']
+
+const normalizeOrder = (row) => ({
+  ...row,
+  orderNumber: row.order_number,
+  subtotal: parseFloat(row.subtotal || 0),
+  tax: parseFloat(row.tax_amount || 0),
+  deliveryFee: parseFloat(row.delivery_fee || 0),
+  discount: parseFloat(row.discount_amount || 0),
+  total: parseFloat(row.total_amount || 0),
+  createdAt: new Date(row.created_at),
+  estimatedDelivery: row.estimated_delivery_date ? new Date(row.estimated_delivery_date) : null,
+  shippingInfo: {
+    firstName: row.shipping_address?.firstName || '',
+    lastName: row.shipping_address?.lastName || '',
+    address: row.shipping_address?.address || '',
+    city: row.shipping_address?.city || '',
+    state: row.shipping_address?.state || '',
+    zipCode: row.shipping_address?.zipCode || '',
+    phone: row.shipping_address?.phone || '',
+    email: row.shipping_address?.email || ''
+  },
+  items: (row.order_items || []).map((item) => ({
+    id: item.id,
+    productId: item.product_id,
+    name: item.product_name,
+    image: item.product_image,
+    quantity: parseInt(item.quantity || 0),
+    price: parseFloat(item.unit_price || 0),
+    totalPrice: parseFloat(item.total_price || 0)
+  }))
+})
+
+const normalizeEvents = (events) => (events || []).map((event) => ({
+  id: event.id,
+  status: STATUS_LABELS[event.status] || event.status,
+  description: event.description || '',
+  timestamp: new Date(event.occurred_at),
+  location: event.location || null
+}))
+
 const TrackOrder = () => {
   const { orderId } = useParams()
   const navigate = useNavigate()
   const { toast } = useToast()
+  const [searchParams] = useSearchParams()
 
   const [order, setOrder] = useState(null)
   const [trackingHistory, setTrackingHistory] = useState([])
-  const [currentStep, setCurrentStep] = useState(0)
-  const [activeTab, setActiveTab] = useState('timeline')
+  const [activeTab, setActiveTab] = useState(() => {
+    const requested = searchParams.get('tab')
+    return TABS.includes(requested) ? requested : 'timeline'
+  })
   const [refreshing, setRefreshing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [orderRating, setOrderRating] = useState(0)
   const [feedback, setFeedback] = useState('')
+  const [submittingFeedback, setSubmittingFeedback] = useState(false)
+  const [issueType, setIssueType] = useState(ISSUE_TYPES[0].value)
+  const [issueDescription, setIssueDescription] = useState('')
+  const [submittingIssue, setSubmittingIssue] = useState(false)
 
   const trackingSteps = useMemo(() => ([
+    { id: 'pending', title: 'Order Placed', icon: Clock },
     { id: 'confirmed', title: 'Order Confirmed', icon: CheckCircle },
     { id: 'preparing', title: 'Preparing', icon: Package },
     { id: 'packed', title: 'Packed', icon: Package },
-    { id: 'out-for-delivery', title: 'Out for Delivery', icon: Truck },
+    { id: 'out_for_delivery', title: 'Out for Delivery', icon: Truck },
     { id: 'delivered', title: 'Delivered', icon: CheckCircle },
   ]), [])
 
@@ -38,54 +105,12 @@ const TrackOrder = () => {
       setLoading(true)
       setError('')
       try {
-        // Try backend first
-        let fetchedOrder = null
-        try {
-          fetchedOrder = await orderService.getOrderById(orderId)
-        } catch (_) {
-          // Fallback to localStorage
-          const orders = JSON.parse(localStorage.getItem('orders') || '[]')
-          fetchedOrder = orders.find((o) => o.id === orderId) || null
-        }
-
-        if (!fetchedOrder) throw new Error('Order not found')
-
-        // Normalize
-        if (typeof fetchedOrder.createdAt === 'string') fetchedOrder.createdAt = new Date(fetchedOrder.createdAt)
-        if (typeof fetchedOrder.estimatedDelivery === 'string') fetchedOrder.estimatedDelivery = new Date(fetchedOrder.estimatedDelivery)
-
+        const data = await orderService.trackOrder(orderId)
         if (cancelled) return
-        setOrder(fetchedOrder)
+        if (!data) throw new Error('Order not found')
 
-        // Tracking
-        try {
-          const data = await orderService.trackOrder(orderId)
-          if (data?.history?.length) {
-            setTrackingHistory(data.history.map(h => ({
-              status: h.status,
-              description: h.description || '',
-              timestamp: new Date(h.timestamp),
-              location: h.location || '—'
-            })))
-            setCurrentStep(Math.min(Number(data.currentStep ?? 0), trackingSteps.length - 1))
-          } else {
-            throw new Error('no-api')
-          }
-        } catch {
-          const created = fetchedOrder?.createdAt ? new Date(fetchedOrder.createdAt) : new Date()
-          const now = new Date()
-          const events = [
-            { status: 'Order Confirmed', description: 'We received your order.', timestamp: created, location: 'SmartGrocer HQ' },
-            { status: 'Preparing', description: 'Picking fresh items.', timestamp: new Date(created.getTime() + 10 * 60 * 1000), location: 'Fulfillment Center' },
-            { status: 'Packed', description: 'Order packed securely.', timestamp: new Date(created.getTime() + 25 * 60 * 1000), location: 'Packing Station' },
-            { status: 'Out for Delivery', description: 'Courier on the way.', timestamp: new Date(created.getTime() + 50 * 60 * 1000), location: fetchedOrder?.shippingInfo?.city || 'Your City' },
-            { status: 'Delivered', description: 'Delivered to your address.', timestamp: new Date(created.getTime() + 80 * 60 * 1000), location: 'Destination' },
-          ]
-          setTrackingHistory(events.filter(ev => ev.timestamp <= now))
-          const elapsed = now.getTime() - created.getTime()
-          const step = elapsed < 10*60*1000 ? 0 : elapsed < 25*60*1000 ? 1 : elapsed < 50*60*1000 ? 2 : elapsed < 80*60*1000 ? 3 : 4
-          setCurrentStep(step)
-        }
+        setOrder(normalizeOrder(data))
+        setTrackingHistory(normalizeEvents(data.tracking))
       } catch (e) {
         if (!cancelled) setError(e?.message || 'Failed to load order')
       } finally {
@@ -95,37 +120,41 @@ const TrackOrder = () => {
 
     load()
     return () => { cancelled = true }
-  }, [orderId, trackingSteps])
+  }, [orderId])
+
+  const currentStep = useMemo(
+    () => trackingSteps.findIndex((step) => step.id === order?.status),
+    [order?.status, trackingSteps]
+  )
+  const isDelivered = order?.status === 'delivered'
+  const isCancelled = order?.status === 'cancelled'
+  const progressPercent = (Math.max(currentStep, 0) / (trackingSteps.length - 1)) * 100
 
   const handleRefresh = async () => {
     setRefreshing(true)
     try {
-      try {
-        const data = await orderService.trackOrder(orderId)
-        if (data?.history?.length) {
-          setTrackingHistory(data.history.map((h) => ({
-            status: h.status,
-            description: h.description || '',
-            timestamp: new Date(h.timestamp),
-            location: h.location || '—'
-          })))
-          setCurrentStep(Math.min(Number(data.currentStep ?? currentStep), trackingSteps.length - 1))
-        }
-      } catch {
-        // keep existing state
-      }
+      const data = await orderService.trackOrder(orderId)
+      setOrder(normalizeOrder(data))
+      setTrackingHistory(normalizeEvents(data.tracking))
       toast({ title: 'Tracking updated', description: 'Latest status fetched successfully.' })
+    } catch (e) {
+      toast({
+        title: 'Could not refresh tracking',
+        description: e?.message || 'Please try again in a moment.',
+        variant: 'destructive'
+      })
     } finally {
       setRefreshing(false)
     }
   }
 
   const getEstimatedTime = () => {
-    if (!order?.estimatedDelivery) return ''
+    if (!order?.estimatedDelivery) return 'A delivery estimate will appear once your order is confirmed'
     const deliveryTime = new Date(order.estimatedDelivery)
-    const now = new Date()
-    if (deliveryTime <= now) return 'Delivered'
-    return formatDistanceToNow(deliveryTime, { addSuffix: false })
+    if (deliveryTime <= new Date()) {
+      return `Estimated arrival was ${formatDistanceToNow(deliveryTime, { addSuffix: true })}`
+    }
+    return `Arriving in ${formatDistanceToNow(deliveryTime, { addSuffix: false })}`
   }
 
   const getStatusColor = (index) => {
@@ -135,16 +164,75 @@ const TrackOrder = () => {
   }
 
   const getStatusBadge = () => {
-    if (currentStep >= trackingSteps.length - 1) return <Badge className="bg-green-100 text-green-800">Delivered</Badge>
-    if (currentStep >= 3) return <Badge className="bg-blue-100 text-blue-800">Out for Delivery</Badge>
-    return <Badge className="bg-yellow-100 text-yellow-800">In Progress</Badge>
+    const label = STATUS_LABELS[order?.status] || 'In Progress'
+    if (isDelivered) return <Badge className="bg-green-100 text-green-800">{label}</Badge>
+    if (isCancelled) return <Badge className="bg-red-100 text-red-800">{label}</Badge>
+    if (order?.status === 'out_for_delivery') return <Badge className="bg-blue-100 text-blue-800">{label}</Badge>
+    return <Badge className="bg-yellow-100 text-yellow-800">{label}</Badge>
   }
 
   const formatTimeAgo = (date) => formatDistanceToNow(new Date(date), { addSuffix: true })
   const contactSupport = () => { window.location.href = 'tel:18004762379' }
-  const reportIssue = () => { toast({ title: 'Issue reported', description: 'Our team will reach out shortly.' }) }
+
+  const handleReportIssue = async () => {
+    if (!issueDescription.trim()) {
+      toast({
+        title: 'Describe the problem',
+        description: 'Tell us what went wrong so we can help.',
+        variant: 'destructive'
+      })
+      return
+    }
+
+    setSubmittingIssue(true)
+    try {
+      await orderService.reportIssue(order.id, {
+        issue_type: issueType,
+        description: issueDescription.trim()
+      })
+      toast({ title: 'Issue reported', description: 'Our team will reach out shortly.' })
+      setIssueDescription('')
+      setIssueType(ISSUE_TYPES[0].value)
+    } catch (e) {
+      toast({
+        title: 'Could not report this issue',
+        description: e?.message || 'Please try again in a moment.',
+        variant: 'destructive'
+      })
+    } finally {
+      setSubmittingIssue(false)
+    }
+  }
+
   const handleRateOrder = (stars) => setOrderRating(stars)
-  const handleSubmitFeedback = () => { toast({ title: 'Thanks for your feedback!', description: 'We appreciate your time.' }); setFeedback(''); setOrderRating(0) }
+
+  const handleSubmitFeedback = async () => {
+    if (!orderRating) {
+      toast({
+        title: 'Pick a rating first',
+        description: 'Choose between 1 and 5 stars.',
+        variant: 'destructive'
+      })
+      return
+    }
+
+    setSubmittingFeedback(true)
+    try {
+      await orderService.rateOrder(order.id, {
+        rating: orderRating,
+        feedback: feedback.trim() || null
+      })
+      toast({ title: 'Thanks for your feedback!', description: 'Your rating has been saved.' })
+    } catch (e) {
+      toast({
+        title: 'Could not save your rating',
+        description: e?.message || 'Please try again in a moment.',
+        variant: 'destructive'
+      })
+    } finally {
+      setSubmittingFeedback(false)
+    }
+  }
 
   if (loading) {
     return (
@@ -156,12 +244,12 @@ const TrackOrder = () => {
       </div>
     )
   }
-  if (error) {
+  if (error || !order) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
           <AlertCircle className="h-10 w-10 text-red-500 mx-auto mb-3" />
-          <p className="text-gray-800 font-medium mb-4">{error}</p>
+          <p className="text-gray-800 font-medium mb-4">{error || 'Order not found'}</p>
           <Button onClick={() => navigate('/orders')} className="bg-black text-white">Back to Orders</Button>
         </div>
       </div>
@@ -185,7 +273,7 @@ const TrackOrder = () => {
           <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6">
             <div className="flex-1">
               <h1 className="text-4xl font-bold text-gray-900 mb-3 tracking-tight">Track Your Order</h1>
-              <p className="text-lg text-gray-500">Order #{order.id}</p>
+              <p className="text-lg text-gray-500">Order #{order.orderNumber}</p>
             </div>
             
             <div className="flex items-center gap-3">
@@ -213,16 +301,18 @@ const TrackOrder = () => {
             
             <div className="flex-1">
               <h3 className="text-2xl font-bold text-gray-900 mb-2">
-                {currentStep === trackingSteps.length - 1 ? '🎉 Delivered!' : 'Estimated Delivery'}
+                {isDelivered ? '🎉 Delivered!' : isCancelled ? 'Order Cancelled' : 'Estimated Delivery'}
               </h3>
               <p className="text-base text-gray-600">
-                {currentStep === trackingSteps.length - 1 
-                  ? 'Your order has been delivered successfully' 
-                  : `Arriving in ${getEstimatedTime()}`}
+                {isDelivered
+                  ? 'Your order has been delivered successfully'
+                  : isCancelled
+                    ? 'This order was cancelled and will not be delivered'
+                    : getEstimatedTime()}
               </p>
             </div>
-            
-            {currentStep >= 3 && currentStep < trackingSteps.length - 1 && (
+
+            {order.status === 'out_for_delivery' && (
               <Button className="bg-black hover:bg-gray-800 text-white px-6 py-3 rounded-xl shadow-md transition-all">
                 <Navigation className="h-4 w-4 mr-2" />
                 Track Live
@@ -248,9 +338,9 @@ const TrackOrder = () => {
               })}
             </div>
             <div className="absolute top-10 left-6 right-6 h-1 bg-gray-200 rounded-full">
-              <div 
-                className="h-full bg-gradient-to-r from-blue-500 to-blue-600 rounded-full transition-all duration-700 ease-out" 
-                style={{ width: `${(currentStep / (trackingSteps.length - 1)) * 100}%` }} 
+              <div
+                className="h-full bg-gradient-to-r from-blue-500 to-blue-600 rounded-full transition-all duration-700 ease-out"
+                style={{ width: `${progressPercent}%` }}
               />
             </div>
           </div>
@@ -306,7 +396,7 @@ const TrackOrder = () => {
               )}
               
               {trackingHistory.map((event, index) => (
-                <div key={index} className="flex items-start gap-5 relative">
+                <div key={event.id} className="flex items-start gap-5 relative">
                   {/* Vertical line connector */}
                   {index < trackingHistory.length - 1 && (
                     <div className="absolute left-6 top-14 w-0.5 h-full bg-gray-200" />
@@ -333,10 +423,12 @@ const TrackOrder = () => {
                         </span>
                       </div>
                       <p className="text-sm text-gray-700 mb-3 leading-relaxed">{event.description}</p>
-                      <div className="flex items-center gap-2 text-xs text-gray-500">
-                        <MapPin className="h-3 w-3" />
-                        <span>{event.location}</span>
-                      </div>
+                      {event.location && (
+                        <div className="flex items-center gap-2 text-xs text-gray-500">
+                          <MapPin className="h-3 w-3" />
+                          <span>{event.location}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -401,20 +493,26 @@ const TrackOrder = () => {
                 <div className="space-y-4">
                   <div className="flex justify-between items-center text-sm bg-white/60 backdrop-blur-sm p-3 rounded-xl">
                     <span className="text-gray-600 font-medium">Items ({order?.items?.length || 0})</span>
-                    <span className="font-semibold text-gray-900">${(order?.subtotal ?? 0).toFixed(2)}</span>
+                    <span className="font-semibold text-gray-900">₹{(order?.subtotal ?? 0).toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between items-center text-sm bg-white/60 backdrop-blur-sm p-3 rounded-xl">
                     <span className="text-gray-600 font-medium">Delivery Fee</span>
-                    <span className="font-semibold text-gray-900">${(order?.deliveryFee ?? 0).toFixed(2)}</span>
+                    <span className="font-semibold text-gray-900">₹{(order?.deliveryFee ?? 0).toFixed(2)}</span>
                   </div>
                   <div className="flex justify-between items-center text-sm bg-white/60 backdrop-blur-sm p-3 rounded-xl">
                     <span className="text-gray-600 font-medium">Tax</span>
-                    <span className="font-semibold text-gray-900">${(order?.tax ?? 0).toFixed(2)}</span>
+                    <span className="font-semibold text-gray-900">₹{(order?.tax ?? 0).toFixed(2)}</span>
                   </div>
+                  {order?.discount > 0 && (
+                    <div className="flex justify-between items-center text-sm bg-white/60 backdrop-blur-sm p-3 rounded-xl">
+                      <span className="text-gray-600 font-medium">Discount</span>
+                      <span className="font-semibold text-green-700">-₹{order.discount.toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="border-t-2 border-blue-200 pt-4 mt-4">
                     <div className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm">
                       <span className="font-bold text-gray-900 text-lg">Total</span>
-                      <span className="font-bold text-2xl text-blue-600">${(order?.total ?? 0).toFixed(2)}</span>
+                      <span className="font-bold text-2xl text-blue-600">₹{(order?.total ?? 0).toFixed(2)}</span>
                     </div>
                   </div>
                 </div>
@@ -424,9 +522,9 @@ const TrackOrder = () => {
             <div>
               <h4 className="font-bold text-gray-900 mb-6 text-lg">Items in this order</h4>
               <div className="grid gap-4">
-                {(order?.items || []).map((item, idx) => (
-                  <div 
-                    key={item.id} 
+                {(order?.items || []).map((item) => (
+                  <div
+                    key={item.id}
                     className="flex items-center gap-5 p-5 bg-gradient-to-r from-gray-50 to-gray-100 rounded-2xl hover:shadow-md transition-all border border-gray-200"
                   >
                     <div className="relative">
@@ -447,14 +545,14 @@ const TrackOrder = () => {
                           Qty: <span className="font-semibold text-gray-900">{item.quantity}</span>
                         </span>
                         <span className="text-gray-600">
-                          ${item.price.toFixed(2)} <span className="text-xs">each</span>
+                          ₹{item.price.toFixed(2)} <span className="text-xs">each</span>
                         </span>
                       </div>
                     </div>
                     
                     <div className="text-right">
                       <div className="text-xl font-bold text-gray-900">
-                        ${(item.price * item.quantity).toFixed(2)}
+                        ₹{item.totalPrice.toFixed(2)}
                       </div>
                     </div>
                   </div>
@@ -505,18 +603,38 @@ const TrackOrder = () => {
                   <p className="text-sm text-orange-800 mb-5 leading-relaxed">
                     Missing items, damaged goods, or delivery concerns.
                   </p>
-                  <Button 
-                    onClick={reportIssue} 
+
+                  <select
+                    value={issueType}
+                    onChange={(e) => setIssueType(e.target.value)}
+                    className="w-full p-3 mb-3 border-2 border-orange-200 bg-white text-sm text-gray-700 focus:border-orange-500 focus:outline-none rounded-xl shadow-sm transition-all"
+                  >
+                    {ISSUE_TYPES.map((type) => (
+                      <option key={type.value} value={type.value}>{type.label}</option>
+                    ))}
+                  </select>
+
+                  <textarea
+                    value={issueDescription}
+                    onChange={(e) => setIssueDescription(e.target.value)}
+                    placeholder="Tell us what went wrong..."
+                    className="w-full p-3 mb-5 border-2 border-orange-200 bg-white text-sm text-gray-700 focus:border-orange-500 focus:outline-none resize-none rounded-xl shadow-sm transition-all"
+                    rows={3}
+                  />
+
+                  <Button
+                    onClick={handleReportIssue}
+                    disabled={submittingIssue}
                     className="bg-gradient-to-r from-orange-600 to-red-600 hover:from-orange-700 hover:to-red-700 text-white w-full rounded-xl shadow-md py-6 text-base font-semibold transition-all"
                   >
                     <AlertCircle className="h-5 w-5 mr-2" />
-                    Report Problem
+                    {submittingIssue ? 'Sending...' : 'Report Problem'}
                   </Button>
                 </div>
               </div>
               
               <div className="space-y-6">
-                {currentStep === trackingSteps.length - 1 ? (
+                {isDelivered ? (
                   <div className="p-6 bg-gradient-to-br from-gray-50 to-blue-50 rounded-2xl border-2 border-gray-200">
                     <h4 className="font-bold text-gray-900 mb-5 text-lg">Rate Your Experience</h4>
                     
@@ -542,11 +660,12 @@ const TrackOrder = () => {
                       rows={5} 
                     />
                     
-                    <Button 
-                      onClick={handleSubmitFeedback} 
+                    <Button
+                      onClick={handleSubmitFeedback}
+                      disabled={submittingFeedback}
                       className="mt-5 bg-gradient-to-r from-gray-900 to-gray-800 hover:from-black hover:to-gray-900 text-white w-full rounded-xl shadow-md py-6 text-base font-semibold transition-all"
                     >
-                      Submit Feedback
+                      {submittingFeedback ? 'Submitting...' : 'Submit Feedback'}
                     </Button>
                   </div>
                 ) : (
@@ -554,9 +673,13 @@ const TrackOrder = () => {
                     <div className="w-16 h-16 bg-blue-600 rounded-full flex items-center justify-center mx-auto mb-4 shadow-lg">
                       <Truck className="h-8 w-8 text-white" />
                     </div>
-                    <h4 className="font-bold text-gray-900 mb-2 text-lg">Order in Progress</h4>
+                    <h4 className="font-bold text-gray-900 mb-2 text-lg">
+                      {isCancelled ? 'Order Cancelled' : 'Order in Progress'}
+                    </h4>
                     <p className="text-sm text-gray-600 leading-relaxed">
-                      You'll be able to rate your experience once your order is delivered.
+                      {isCancelled
+                        ? 'This order was cancelled, so there is nothing to rate.'
+                        : "You'll be able to rate your experience once your order is delivered."}
                     </p>
                   </div>
                 )}

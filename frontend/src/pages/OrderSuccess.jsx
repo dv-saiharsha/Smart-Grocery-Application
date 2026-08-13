@@ -2,110 +2,130 @@ import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
-import { 
+import { useToast } from '../components/ui/use-toast'
+import { orderService } from '../services/orderService'
+import {
   CheckCircle,
   Package,
   Truck,
-  MapPin,
   Clock,
   Share2,
   Download,
   ArrowRight,
   Home,
-  Calendar,
   Phone,
   Mail,
   Star
 } from 'lucide-react'
 
+const STATUS_FLOW = ['pending', 'confirmed', 'preparing', 'packed', 'out_for_delivery', 'delivered']
+
+const STATUS_LABELS = {
+  pending: 'Order Placed',
+  confirmed: 'Confirmed',
+  preparing: 'Preparing',
+  packed: 'Packed',
+  out_for_delivery: 'Out for Delivery',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled'
+}
+
+const buildTimeline = (status) => {
+  if (status === 'cancelled') {
+    return [{ status: STATUS_LABELS.cancelled, completed: true, current: true }]
+  }
+
+  const currentIndex = STATUS_FLOW.indexOf(status)
+  return STATUS_FLOW.map((step, index) => ({
+    status: STATUS_LABELS[step],
+    completed: index < currentIndex,
+    current: index === currentIndex
+  }))
+}
+
 const OrderSuccess = () => {
   const { orderId } = useParams()
   const navigate = useNavigate()
+  const { toast } = useToast()
   const [order, setOrder] = useState(null)
-  const [estimatedSteps, setEstimatedSteps] = useState([])
-  
+  const [timelineSteps, setTimelineSteps] = useState([])
+  const [loadError, setLoadError] = useState('')
+
   useEffect(() => {
+    let cancelled = false
+
     const loadOrder = async () => {
-      console.log('📦 Loading order details for:', orderId)
-      
       try {
-        const { orderService } = await import('../services/orderService')
-        const orders = await orderService.getUserOrders()
-        
-        console.log('📦 Searching for order:', orderId, 'in', orders.length, 'orders')
-        
-        const foundOrder = orders.find(o => o.order_number === orderId)
-        
-        if (foundOrder) {
-          console.log('✅ Order found:', foundOrder)
-          
-          // Process order data
-          const processedOrder = {
-            id: foundOrder.order_number,
-            orderId: foundOrder.order_number,
-            total: parseFloat(foundOrder.total_amount || 0),
-            subtotal: parseFloat(foundOrder.subtotal || 0),
-            tax: parseFloat(foundOrder.tax_amount || 0),
-            deliveryFee: parseFloat(foundOrder.delivery_fee || 0),
-            paymentMethod: foundOrder.payment_method || 'card',
-            status: foundOrder.status,
-            createdAt: new Date(foundOrder.created_at),
-            estimatedDelivery: foundOrder.estimated_delivery_date 
-              ? new Date(foundOrder.estimated_delivery_date)
-              : new Date(new Date(foundOrder.created_at).getTime() + 4 * 60 * 60 * 1000),
-            shippingInfo: {
-              firstName: foundOrder.shipping_address?.firstName || '',
-              lastName: foundOrder.shipping_address?.lastName || '',
-              address: foundOrder.shipping_address?.address || '',
-              city: foundOrder.shipping_address?.city || '',
-              state: foundOrder.shipping_address?.state || '',
-              zipCode: foundOrder.shipping_address?.zipCode || '',
-              phone: foundOrder.shipping_address?.phone || '',
-              email: foundOrder.shipping_address?.email || ''
-            },
-            items: foundOrder.order_items?.map(item => ({
-              id: item.product_id,
-              name: item.product_name,
-              image: item.product_image,
-              quantity: parseInt(item.quantity || 0),
-              price: parseFloat(item.unit_price || 0)
-            })) || [],
-            deliveryOption: 'standard' // Default since we don't track this separately
-          }
-          
-          setOrder(processedOrder)
-          
-          // Generate delivery timeline
-          const now = new Date()
-          const steps = [
-            { status: 'Order Confirmed', time: new Date(processedOrder.createdAt), completed: true },
-            { status: 'Processing', time: new Date(now.getTime() + 30 * 60000), completed: false },
-            { status: 'Packed', time: new Date(now.getTime() + 2 * 3600000), completed: false },
-            { status: 'Out for Delivery', time: new Date(now.getTime() + 3 * 3600000), completed: false },
-            { status: 'Delivered', time: processedOrder.estimatedDelivery, completed: false }
-          ]
-          
-          setEstimatedSteps(steps)
-        } else {
-          console.error('❌ Order not found:', orderId)
-          // Wait a bit and redirect
-          setTimeout(() => navigate('/orders'), 2000)
+        // The route param is the public order_number, not the uuid primary key
+        const foundOrder = await orderService.getOrderByNumber(orderId)
+        if (cancelled) return
+
+        if (!foundOrder) {
+          setLoadError('We could not find that order.')
+          return
         }
+
+        const processedOrder = {
+          id: foundOrder.id,
+          orderNumber: foundOrder.order_number,
+          total: parseFloat(foundOrder.total_amount || 0),
+          subtotal: parseFloat(foundOrder.subtotal || 0),
+          tax: parseFloat(foundOrder.tax_amount || 0),
+          deliveryFee: parseFloat(foundOrder.delivery_fee || 0),
+          discount: parseFloat(foundOrder.discount_amount || 0),
+          paymentMethod: foundOrder.payment_method || 'card',
+          paymentStatus: foundOrder.payment_status || 'pending',
+          status: foundOrder.status,
+          createdAt: new Date(foundOrder.created_at),
+          estimatedDelivery: foundOrder.estimated_delivery_date
+            ? new Date(foundOrder.estimated_delivery_date)
+            : null,
+          shippingInfo: {
+            firstName: foundOrder.shipping_address?.firstName || '',
+            lastName: foundOrder.shipping_address?.lastName || '',
+            address: foundOrder.shipping_address?.address || '',
+            city: foundOrder.shipping_address?.city || '',
+            state: foundOrder.shipping_address?.state || '',
+            zipCode: foundOrder.shipping_address?.zipCode || '',
+            phone: foundOrder.shipping_address?.phone || '',
+            email: foundOrder.shipping_address?.email || ''
+          },
+          items: foundOrder.order_items?.map(item => ({
+            id: item.id,
+            productId: item.product_id,
+            name: item.product_name,
+            image: item.product_image,
+            quantity: parseInt(item.quantity || 0),
+            price: parseFloat(item.unit_price || 0),
+            totalPrice: parseFloat(item.total_price || 0)
+          })) || [],
+          deliveryOption: foundOrder.delivery_option || 'standard'
+        }
+
+        setOrder(processedOrder)
+        setTimelineSteps(buildTimeline(processedOrder.status))
       } catch (error) {
-        console.error('❌ Error loading order:', error)
-        setTimeout(() => navigate('/orders'), 2000)
+        if (cancelled) return
+        console.error('Error loading order:', error)
+        setLoadError(error?.message || 'We could not load this order.')
+        toast({
+          title: 'Could not load your order',
+          description: error?.message || 'Please check your order history.',
+          variant: 'destructive'
+        })
       }
     }
-    
+
     loadOrder()
-  }, [orderId, navigate])
-  
+    return () => { cancelled = true }
+  }, [orderId, toast])
+
   if (!order) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center max-w-md mx-auto p-6">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-black mx-auto mb-4"></div>
-          <p className="text-gray-600 mb-4">Loading order details...</p>
+          {!loadError && <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-black mx-auto mb-4"></div>}
+          <p className="text-gray-600 mb-4">{loadError || 'Loading order details...'}</p>
           <p className="text-sm text-gray-500">
             If this takes too long, please check your order history or contact support.
           </p>
@@ -120,24 +140,24 @@ const OrderSuccess = () => {
       </div>
     )
   }
-  
+
   const formatTime = (date) => {
-    return date.toLocaleTimeString('en-US', { 
-      hour: 'numeric', 
+    return date.toLocaleTimeString('en-US', {
+      hour: 'numeric',
       minute: '2-digit',
-      hour12: true 
+      hour12: true
     })
   }
-  
+
   const formatDate = (date) => {
-    return date.toLocaleDateString('en-US', { 
+    return date.toLocaleDateString('en-US', {
       weekday: 'long',
-      year: 'numeric', 
-      month: 'long', 
-      day: 'numeric' 
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
     })
   }
-  
+
   const getDeliveryMessage = () => {
     switch (order.deliveryOption) {
       case 'express':
@@ -163,12 +183,14 @@ const OrderSuccess = () => {
           
           <h1 className="text-3xl font-bold text-black mb-2">Order Confirmed!</h1>
           <p className="text-lg text-gray-600 mb-4">
-            Thank you for your order. We've received your payment and started preparing your items.
+            {order.paymentStatus === 'paid'
+              ? "Thank you for your order. We've received your payment and started preparing your items."
+              : "Thank you for your order. We've received it and will start preparing your items."}
           </p>
           
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
             <Button
-              onClick={() => navigate(`/track-order/${order.id}`)}
+              onClick={() => navigate(`/track-order/${order.orderNumber}`)}
               className="bg-black hover:bg-gray-800 text-white"
             >
               <Package className="h-4 w-4 mr-2" />
@@ -192,14 +214,16 @@ const OrderSuccess = () => {
           <div className="p-6 border-b border-gray-200">
             <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
               <div>
-                <h2 className="text-xl font-bold text-black mb-1">Order #{order.id}</h2>
+                <h2 className="text-xl font-bold text-black mb-1">Order #{order.orderNumber}</h2>
                 <p className="text-sm text-gray-600">
                   Placed on {formatDate(order.createdAt)} at {formatTime(order.createdAt)}
                 </p>
               </div>
-              
+
               <div className="flex gap-2">
-                <Badge className="bg-green-100 text-green-800">Confirmed</Badge>
+                <Badge className={order.status === 'cancelled' ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}>
+                  {STATUS_LABELS[order.status] || order.status}
+                </Badge>
                 <Button variant="ghost" size="sm">
                   <Share2 className="h-4 w-4 mr-2" />
                   Share
@@ -227,7 +251,9 @@ const OrderSuccess = () => {
                   <div>
                     <span className="font-medium text-gray-800">Estimated Delivery:</span>
                     <p className="text-gray-600">
-                      {formatDate(order.estimatedDelivery)} • {formatTime(order.estimatedDelivery)}
+                      {order.estimatedDelivery
+                        ? `${formatDate(order.estimatedDelivery)} • ${formatTime(order.estimatedDelivery)}`
+                        : 'To be confirmed'}
                     </p>
                   </div>
                   
@@ -247,21 +273,21 @@ const OrderSuccess = () => {
             <h3 className="font-semibold text-black mb-4">Order Timeline</h3>
             
             <div className="space-y-4">
-              {estimatedSteps.map((step, index) => (
+              {timelineSteps.map((step, index) => (
                 <div key={index} className="flex items-center gap-4">
                   <div className={`w-3 h-3 rounded-full flex-shrink-0 ${
-                    step.completed ? 'bg-green-500' : 'bg-gray-300'
+                    step.completed || step.current ? 'bg-green-500' : 'bg-gray-300'
                   }`} />
-                  
+
                   <div className="flex-1 flex justify-between items-center">
                     <span className={`text-sm ${
-                      step.completed ? 'text-black font-medium' : 'text-gray-600'
+                      step.completed || step.current ? 'text-black font-medium' : 'text-gray-600'
                     }`}>
                       {step.status}
                     </span>
-                    
+
                     <span className="text-xs text-gray-500">
-                      {step.completed ? 'Completed' : formatTime(step.time)}
+                      {step.completed ? 'Completed' : step.current ? 'Current' : 'Pending'}
                     </span>
                   </div>
                 </div>
@@ -289,7 +315,7 @@ const OrderSuccess = () => {
                   
                   <div className="text-right">
                     <p className="font-semibold text-black">
-                      ₹{(item.price * item.quantity).toFixed(2)}
+                      ₹{item.totalPrice.toFixed(2)}
                     </p>
                     <p className="text-xs text-gray-500">
                       ₹{item.price.toFixed(2)} each
@@ -317,7 +343,14 @@ const OrderSuccess = () => {
                 <span className="text-gray-600">Tax</span>
                 <span className="text-black">₹{order.tax.toFixed(2)}</span>
               </div>
-              
+
+              {order.discount > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">Discount</span>
+                  <span className="text-green-700">-₹{order.discount.toFixed(2)}</span>
+                </div>
+              )}
+
               <div className="border-t pt-3">
                 <div className="flex justify-between">
                   <span className="font-bold text-black">Total</span>
@@ -374,9 +407,9 @@ const OrderSuccess = () => {
               <p className="text-sm text-gray-300 mb-4">
                 Get real-time updates on your delivery progress with our tracking system.
               </p>
-              <Button 
-                onClick={() => navigate(`/track-order/${order.id}`)}
-                variant="outline" 
+              <Button
+                onClick={() => navigate(`/track-order/${order.orderNumber}`)}
+                variant="outline"
                 className="border-white/30 text-white hover:bg-white/10"
               >
                 Track Now
@@ -394,8 +427,9 @@ const OrderSuccess = () => {
               <p className="text-sm text-gray-300 mb-4">
                 Help us improve by rating your shopping and delivery experience.
               </p>
-              <Button 
-                variant="outline" 
+              <Button
+                onClick={() => navigate(`/track-order/${order.orderNumber}?tab=support`)}
+                variant="outline"
                 className="border-white/30 text-white hover:bg-white/10"
               >
                 Rate Order

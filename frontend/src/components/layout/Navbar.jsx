@@ -1,12 +1,10 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { Button } from '../ui/button'
-import { Badge } from '../ui/badge'
 import { useAuth } from '../../context/AuthContext'
 import { useCart } from '../../context/CartContext'
-import { 
-  ShoppingCart, 
-  User, 
-  Menu, 
+import {
+  ShoppingCart,
+  Menu,
   X,
   LogOut,
   Package,

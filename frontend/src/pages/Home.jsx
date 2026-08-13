@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Button } from '../components/ui/button'
 import { useAuth } from '../context/AuthContext'
-import { ArrowRight, Check, Play } from 'lucide-react'
+import { ArrowRight, Play } from 'lucide-react'
 
 const Home = () => {
   const { isAuthenticated } = useAuth()
@@ -96,7 +96,7 @@ const Home = () => {
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <span className="text-sm font-medium text-gray-700">Premium Quality</span>
+                <span className="text-sm font-medium text-gray-700">Nature's Finest Harvest</span>
               </div>
 
               <div>

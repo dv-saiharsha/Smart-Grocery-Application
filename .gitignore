@@ -18,6 +18,7 @@ out/
 *.pem
 *.log
 *.sqlite
+*.db
 .vscode/
 .idea/
 
@@ -59,6 +60,10 @@ logs/
 .env.development.local
 .env.test.local
 .env.production.local
+.env.production
+
+# Templates carry placeholders only, never real keys
+!.env.example
 
 # AWS
 .aws/

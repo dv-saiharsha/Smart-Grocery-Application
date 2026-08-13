@@ -4,29 +4,28 @@
   "description": "Cloud-powered grocery management application",
   "scripts": {
     "dev": "cd frontend && npm run dev",
-    "dev:all": "concurrently -n backend,frontend -c green,blue \"cd backend && python -m uvicorn app.main:app --reload --reload-dir app\" \"cd frontend && npm run dev\"",
     "build": "cd frontend && npm run build",
     "preview": "cd frontend && npm run preview",
-    "backend:dev": "cd backend && python -m uvicorn app.main:app --reload --reload-dir app",
-    "backend:test": "cd backend && pytest",
-    "docker:up": "docker-compose up -d",
-    "docker:down": "docker-compose down",
-    "docker:build": "docker-compose build",
-    "install:all": "cd frontend && npm install && cd ../backend && pip install -r requirements.txt"
+    "install:all": "cd frontend && npm install",
+    "supabase:start": "npx --prefix frontend supabase start",
+    "supabase:stop": "npx --prefix frontend supabase stop",
+    "supabase:link": "npx --prefix frontend supabase link",
+    "supabase:push": "npx --prefix frontend supabase db push",
+    "supabase:reset": "npx --prefix frontend supabase db reset",
+    "supabase:diff": "npx --prefix frontend supabase db diff",
+    "supabase:gen-types": "npx --prefix frontend supabase gen types typescript --linked > frontend/src/types/supabase.ts"
   },
   "keywords": [
     "grocery",
     "ecommerce",
     "react",
-    "fastapi",
-    "mongodb",
-    "aws",
+    "supabase",
+    "postgres",
     "cloud"
   ],
   "author": "SmartGrocer Team",
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^20.10.0",
-    "concurrently": "^8.2.2"
+    "@types/node": "^20.10.0"
   }
 }

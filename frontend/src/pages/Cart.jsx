@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { useCart } from '../context/CartContext'
+import { useToast } from '../components/ui/use-toast'
+import { checkoutService } from '../services/checkoutService'
 import { 
   Trash2, 
   Plus, 
@@ -23,11 +25,22 @@ const Cart = () => {
     itemCount 
   } = useCart()
   
+  const { toast } = useToast()
   const [promoCode, setPromoCode] = useState('')
-  const [promoApplied, setPromoApplied] = useState(false)
+  const [appliedPromo, setAppliedPromo] = useState(null)
+  const [deliveryFee, setDeliveryFee] = useState(0)
 
-  const deliveryFee = 50
-  const discount = promoApplied ? 100 : 0
+  // Cheapest active delivery option is the cart's indicative fee; the exact
+  // fee is chosen at checkout. Both read the same table as place_order().
+  useEffect(() => {
+    checkoutService.getDeliveryOptions()
+      .then(options => {
+        if (options.length) setDeliveryFee(Math.min(...options.map(o => o.price)))
+      })
+      .catch(() => setDeliveryFee(0))
+  }, [])
+
+  const discount = appliedPromo?.discountAmount ?? 0
   const finalTotal = total + deliveryFee - discount
 
   const handleQuantityChange = (itemId, newQuantity) => {
@@ -38,10 +51,20 @@ const Cart = () => {
     }
   }
 
-  const handleApplyPromo = () => {
-    if (promoCode.toLowerCase() === 'welcome10') {
-      setPromoApplied(true)
-      setPromoCode('')
+  const handleApplyPromo = async () => {
+    if (!promoCode.trim()) return
+    try {
+      const result = await checkoutService.validatePromoCode(promoCode.trim(), total)
+      if (result.valid) {
+        setAppliedPromo(result)
+        setPromoCode('')
+        toast({ title: 'Promo applied', description: `${result.code} — you saved ₹${result.discountAmount.toFixed(2)}` })
+      } else {
+        setAppliedPromo(null)
+        toast({ title: 'Promo not applied', description: result.message, variant: 'destructive' })
+      }
+    } catch (error) {
+      toast({ title: 'Could not check that code', description: error.message, variant: 'destructive' })
     }
   }
 
@@ -115,7 +138,7 @@ const Cart = () => {
                         {item.name}
                       </h3>
                       <p className="text-gray-600 text-sm">
-                        ₹{item.price.toFixed(2)} each
+                        ₹{parseFloat(item.price).toFixed(2)} each
                       </p>
                     </div>
 
@@ -199,21 +222,21 @@ const Cart = () => {
                     placeholder="Enter code"
                     className="flex-1 px-3 py-2 border-2 border-gray-300 focus:outline-none focus:border-black transition-colors bg-white"
                     style={{borderRadius: '5px'}}
-                    disabled={promoApplied}
+                    disabled={!!appliedPromo}
                   />
                   <Button
                     onClick={handleApplyPromo}
-                    disabled={promoApplied}
+                    disabled={!!appliedPromo}
                     className="border-2 border-gray-300 bg-white hover:bg-gray-50 text-black px-4 py-2 transition-colors"
                     style={{borderRadius: '25px'}}
                   >
                     Apply
                   </Button>
                 </div>
-                {promoApplied && (
+                {appliedPromo && (
                   <p className="text-green-600 text-sm mt-2 flex items-center">
                     <Tag className="h-4 w-4 mr-1" />
-                    Promo code applied!
+                    Promo code {appliedPromo.code} applied
                   </p>
                 )}
               </div>

@@ -2,15 +2,16 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
-import { Badge } from '../components/ui/badge'
 import { useCart } from '../context/CartContext'
 import { useAuth } from '../context/AuthContext'
-import { 
+import { useToast } from '../components/ui/use-toast'
+import { checkoutService } from '../services/checkoutService'
+import { orderService } from '../services/orderService'
+import { paymentService } from '../services/paymentService'
+import {
   CreditCard,
   Truck,
   MapPin,
-  Phone,
-  Mail,
   User,
   Lock,
   Check,
@@ -24,10 +25,17 @@ import {
   Clock
 } from 'lucide-react'
 
+const DELIVERY_ICONS = {
+  express: <Clock className="h-5 w-5" />,
+  standard: <Truck className="h-5 w-5" />,
+  scheduled: <Calendar className="h-5 w-5" />,
+}
+
 const Checkout = () => {
   const navigate = useNavigate()
   const { items, total, itemCount, clearCart } = useCart()
   const { user, isAuthenticated } = useAuth()
+  const { toast } = useToast()
   
   const [step, setStep] = useState(1) // 1: Details, 2: Payment, 3: Review
   const [isLoading, setIsLoading] = useState(false)
@@ -35,8 +43,8 @@ const Checkout = () => {
   
   // Form states
   const [shippingInfo, setShippingInfo] = useState({
-    firstName: user?.firstName || '',
-    lastName: user?.lastName || '',
+    firstName: user?.full_name?.split(' ')[0] || '',
+    lastName: user?.full_name?.split(' ').slice(1).join(' ') || '',
     email: user?.email || '',
     phone: '',
     address: '',
@@ -67,39 +75,40 @@ const Checkout = () => {
   })
   
   const [deliveryOption, setDeliveryOption] = useState('standard')
-  
+  const [deliveryOptions, setDeliveryOptions] = useState([])
+  const [taxRate, setTaxRate] = useState(0.08)
+  const [promoCode, setPromoCode] = useState('')
+  const [appliedPromo, setAppliedPromo] = useState(null)
+
   // Redirect if cart is empty
   useEffect(() => {
     if (itemCount === 0) {
       navigate('/products')
     }
   }, [itemCount, navigate])
-  
-  // Delivery options
-  const deliveryOptions = [
-    {
-      id: 'express',
-      name: 'Express Delivery',
-      description: '30 minutes - 1 hour',
-      price: 99,
-      icon: <Clock className="h-5 w-5" />
-    },
-    {
-      id: 'standard',
-      name: 'Standard Delivery',
-      description: '2-4 hours',
-      price: 49,
-      icon: <Truck className="h-5 w-5" />
-    },
-    {
-      id: 'scheduled',
-      name: 'Scheduled Delivery',
-      description: 'Choose your time slot',
-      price: 29,
-      icon: <Calendar className="h-5 w-5" />
+
+  // Delivery pricing and tax come from the database so this page and
+  // place_order() can never disagree about the total.
+  useEffect(() => {
+    const loadPricing = async () => {
+      try {
+        const [options, settings] = await Promise.all([
+          checkoutService.getDeliveryOptions(),
+          checkoutService.getStoreSettings(),
+        ])
+        setDeliveryOptions(options.map(option => ({ ...option, icon: DELIVERY_ICONS[option.id] })))
+        setTaxRate(settings.taxRate)
+      } catch (error) {
+        toast({
+          title: 'Could not load delivery options',
+          description: error.message,
+          variant: 'destructive',
+        })
+      }
     }
-  ]
-  
+    loadPricing()
+  }, [toast])
+
   const paymentMethods = [
     {
       id: 'card',
@@ -136,8 +145,26 @@ const Checkout = () => {
   const selectedDelivery = deliveryOptions.find(option => option.id === deliveryOption)
   const subtotal = total
   const deliveryFee = selectedDelivery?.price || 0
-  const tax = subtotal * 0.08 // 8% tax
-  const finalTotal = subtotal + deliveryFee + tax
+  const discount = appliedPromo?.discountAmount || 0
+  const tax = (subtotal - discount) * taxRate
+  const finalTotal = subtotal - discount + deliveryFee + tax
+
+  const handleApplyPromo = async () => {
+    if (!promoCode.trim()) return
+    try {
+      const result = await checkoutService.validatePromoCode(promoCode.trim(), subtotal)
+      if (result.valid) {
+        setAppliedPromo(result)
+        setPromoCode('')
+        toast({ title: 'Promo applied', description: `${result.code} — you saved ₹${result.discountAmount.toFixed(2)}` })
+      } else {
+        setAppliedPromo(null)
+        toast({ title: 'Promo not applied', description: result.message, variant: 'destructive' })
+      }
+    } catch (error) {
+      toast({ title: 'Could not check that code', description: error.message, variant: 'destructive' })
+    }
+  }
   
   const validateStep = (stepNumber) => {
     const newErrors = {}
@@ -176,30 +203,22 @@ const Checkout = () => {
     if (!validateStep(3)) return
     
     setIsLoading(true)
-    
+
     try {
-      console.log('Starting order placement...')
-      console.log('User authenticated:', isAuthenticated)
-      console.log('Cart items:', items.length)
-      
-      // Validate user is authenticated
       if (!isAuthenticated || !user) {
-        throw new Error('You must be logged in to place an order')
+        throw new Error('You must be signed in to place an order')
       }
-      
-      // Validate cart has items
       if (!items || items.length === 0) {
         throw new Error('Your cart is empty')
       }
-      
-      // Prepare order data for Supabase with proper field mapping
-      const orderData = {
-        total_amount: parseFloat(finalTotal.toFixed(2)),
-        subtotal: parseFloat(subtotal.toFixed(2)),
-        tax_amount: parseFloat(tax.toFixed(2)),
-        delivery_fee: parseFloat(deliveryFee.toFixed(2)),
-        discount_amount: 0,
-        payment_method: paymentInfo.method,
+
+      // Only the basket contents and address travel to the server — pricing,
+      // tax, discount and stock checks all happen inside place_order().
+      const order = await orderService.createOrder({
+        items: items.map(item => ({
+          product_id: item.product_id || item.id,
+          quantity: parseInt(item.quantity, 10),
+        })),
         shipping_address: {
           firstName: shippingInfo.firstName.trim(),
           lastName: shippingInfo.lastName.trim(),
@@ -208,7 +227,7 @@ const Checkout = () => {
           state: shippingInfo.state.trim(),
           zipCode: shippingInfo.zipCode.trim(),
           phone: shippingInfo.phone.trim(),
-          email: shippingInfo.email.trim()
+          email: shippingInfo.email.trim(),
         },
         billing_address: billingInfo.sameAsShipping ? null : {
           firstName: billingInfo.firstName.trim(),
@@ -216,61 +235,39 @@ const Checkout = () => {
           address: billingInfo.address.trim(),
           city: billingInfo.city.trim(),
           state: billingInfo.state.trim(),
-          zipCode: billingInfo.zipCode.trim()
+          zipCode: billingInfo.zipCode.trim(),
         },
-        items: items.map(item => ({
-          product_id: item.product_id || item.id,
-          product_name: item.name,
-          product_image: item.image || item.image_url,
-          quantity: parseInt(item.quantity),
-          unit_price: parseFloat(item.price)
-        })),
-        notes: `Delivery Option: ${selectedDelivery?.name} (${selectedDelivery?.description})`
-      }
-      
-      console.log('Order data prepared:', JSON.stringify(orderData, null, 2))
-      
-      // Create order in Supabase
-      console.log('Calling orderService.createOrder...')
-      const { orderService } = await import('../services/orderService')
-      const order = await orderService.createOrder(orderData)
-      
-      if (!order || !order.id || !order.order_number) {
+        payment_method: paymentInfo.method,
+        delivery_option: deliveryOption,
+        promo_code: appliedPromo?.code ?? null,
+        notes: shippingInfo.notes?.trim() || null,
+      })
+
+      if (!order?.order_number) {
         throw new Error('Order was not created properly')
       }
-      
-      console.log('✅ Order created successfully in database')
-      console.log('Order ID:', order.id)
-      console.log('Order Number:', order.order_number)
-      console.log('Order Status:', order.status)
-      console.log('Order Total:', order.total_amount)
-      
-      // Clear cart
-      console.log('Clearing cart...')
+
+      // Payment confirmation is server-side; a failure here leaves the order
+      // in 'pending' rather than losing it, so the user can retry paying.
+      try {
+        await paymentService.confirmPayment(order.id)
+      } catch (paymentError) {
+        toast({
+          title: 'Order placed, payment pending',
+          description: paymentError.message,
+          variant: 'destructive',
+        })
+      }
+
       await clearCart()
-      console.log('✅ Cart cleared')
-      
-      // Redirect to success page with order number
-      console.log('Navigating to order success page...')
       navigate(`/order-success/${order.order_number}`)
-      
     } catch (error) {
-      console.error('❌ Order placement error:', error)
-      console.error('Error details:', {
-        message: error.message,
-        stack: error.stack,
-        name: error.name
-      })
-      
       const errorMessage = error.message || 'Failed to process order. Please try again.'
       setErrors({ submit: errorMessage })
-      
-      // More user-friendly error messages
-      if (error.message?.includes('auth')) {
-        alert('Please log in again to continue with your order.')
+      toast({ title: 'Order failed', description: errorMessage, variant: 'destructive' })
+
+      if (/sign(ed)? in|auth/i.test(errorMessage)) {
         navigate('/login')
-      } else {
-        alert(`Order Error: ${errorMessage}`)
       }
     } finally {
       setIsLoading(false)
@@ -836,21 +833,45 @@ const Checkout = () => {
               </div>
 
               <div className="border-t pt-4 mt-6 space-y-3">
+                <div className="flex gap-2">
+                  <Input
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value)}
+                    placeholder="Promo code"
+                    className="flex-1"
+                  />
+                  <Button
+                    type="button"
+                    onClick={handleApplyPromo}
+                    className="bg-black text-white hover:bg-gray-800 px-4"
+                    style={{borderRadius: '25px'}}
+                  >
+                    Apply
+                  </Button>
+                </div>
+
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Subtotal ({itemCount} items)</span>
                   <span className="text-black">₹{subtotal.toFixed(2)}</span>
                 </div>
-                
+
+                {appliedPromo && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-green-700">Discount ({appliedPromo.code})</span>
+                    <span className="text-green-700">-₹{discount.toFixed(2)}</span>
+                  </div>
+                )}
+
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Delivery</span>
                   <span className="text-black">₹{deliveryFee.toFixed(2)}</span>
                 </div>
-                
+
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-600">Tax</span>
                   <span className="text-black">₹{tax.toFixed(2)}</span>
                 </div>
-                
+
                 <div className="border-t pt-3">
                   <div className="flex justify-between">
                     <span className="text-lg font-bold text-black">Total</span>
